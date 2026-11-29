@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -242,13 +243,26 @@ def test_index_hides_superseded_decisions(team):
     assert "2026-11-30-new.md" in index and NOTE not in index
 
 
-def test_visualize_embeds_notes_and_libraries_in_one_file(team):
+VENDOR = ["three.min.js", "marked.umd.js", "purify.min.js", "PretendardVariable.woff2"]
+HOST_VENDOR = Path(os.environ.get("LOCALAPPDATA") if os.name == "nt" else os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "brain" / "vendor"
+
+
+def test_visualize_builds_one_offline_file_from_the_vendor_cache(team, monkeypatch):
+    if not all((HOST_VENDOR / n).exists() for n in VENDOR):
+        pytest.skip("vendor 캐시가 없음. brain visualize 를 한 번 돌려 받아 둔다")
+    cache = team.root / "cache-A" / "brain" / "vendor"
+    cache.mkdir(parents=True)
+    for n in VENDOR:
+        shutil.copy(HOST_VENDOR / n, cache / n)
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")  # 캐시를 두고 받으러 가면 실패한다
     out = team.root / "graph.html"
     r = team.brain("A", "visualize", "--no-open", "--out", str(out))
     assert r.returncode == 0, r.stdout + r.stderr
     html = out.read_text(encoding="utf-8")
-    assert "캐시 전략" in html and "ForceGraph" in html and "DOMPurify" in html
-    assert "cdn.jsdelivr.net" not in html.split("<script>/*")[0]  # 외부 스크립트 태그가 없다
+    assert not any(slot in html for slot in ("/*FONT*/", "/*VENDOR*/", "/*DATA*/null"))
+    assert "캐시 전략" in html and "concepts/redis.md" in html
+    assert "WebGLRenderer" in html and "DOMPurify" in html and "base64,d09GMg" in html  # three.js, 글꼴(woff2)
+    assert "<script src" not in html
 
 
 def test_conflict_notice_waits_until_the_push_succeeds(team):

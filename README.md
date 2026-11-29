@@ -34,7 +34,7 @@ uv run --script ~/brain-cli/brain.py setup
 | `search <초성>` | 초성 검색(`ㄱㅎㅇ`, `박ㅅ`). 일반 키워드는 rg |
 | `lint` | 형식, 깨진 링크, 미해결 충돌, 번복 표시, 낡은 Source 요약, 공유 vault 노트의 로컬 경로 |
 | `conflicts` | 미해결 충돌 목록 |
-| `visualize [--vault 이름]` | 그래프 HTML을 만들어 브라우저로 엶. 노드를 누르면 본문 |
+| `visualize [--vault 이름]` | 노트 우주 HTML을 만들어 브라우저로 엶. 별을 누르면 본문 |
 | `review [--scan\|--done <id...>\|--reject <id...>\|--enable\|--disable]` | 후보 제안. 인자 없이는 대기 후보 JSON |
 | `repo list`, `repo set <owner/name> <경로>`, `repo migrate [--write]` | Source 노트가 가리키는 repo와 이 컴퓨터의 클론 위치, 직접 지정, 옛 경로 형식을 이름으로 바꾸기 |
 | `update [--yes]` | 이 도구 갱신. 받을 커밋을 먼저 보여 줌 |
@@ -120,7 +120,9 @@ push가 거절되면(동시에 올림) 다시 받아 합치고 3번까지 올립
 
 ## 그래프
 
-`visualize`는 force-graph, marked, DOMPurify를 처음 한 번 jsDelivr에서 받아 캐시(`~/.cache/brain/vendor`, Windows는 `%LOCALAPPDATA%\brain\vendor`)에 둡니다. 버전과 SHA-256이 코드에 고정돼 있어 다른 파일은 쓰지 않습니다. 그 뒤로는 오프라인에서도 열립니다. HTML은 임시 폴더에 매번 새로 만듭니다.
+`visualize`는 vault를 3D 우주로 그립니다. 노트는 별(색은 타입, 크기는 연결 수, 밝기는 마지막 활동일), 링크는 빛의 줄기, 링크로 묶인 주제는 성운입니다. 별을 누르면 카메라가 그 별로 날아가고 패널에 본문과 백링크가 열립니다. 본문의 [[링크]]와 백링크를 누르면 그 별로 갑니다. 검색은 초성(`ㄴㄱ`)도 되고, `주제 | 타입`으로 성운 묶음을, `7일 | 2주 | 30일 | 전체`로 기간을 고릅니다. 주소의 `#select=<id>`, `#view=type`으로 그 화면을 바로 엽니다. 빈 곳 더블클릭이나 ESC는 전체 보기로 돌아갑니다. WebGL2가 필요합니다.
+
+three.js, marked, DOMPurify, Pretendard 글꼴을 처음 한 번 jsDelivr에서 받아 캐시(`~/.cache/brain/vendor`, Windows는 `%LOCALAPPDATA%\brain\vendor`)에 둡니다. 버전과 SHA-256이 코드에 고정돼 있어 다른 파일은 쓰지 않습니다. 그 뒤로는 오프라인에서도 열립니다. HTML은 임시 폴더에 매번 새로 만들고 글꼴은 통째로 넣습니다(약 2.7MB). 쓰인 글자만 남기는 부분 집합은 만들 때마다 2.5초가 더 들고 검색창에 새로 친 글자가 다른 글꼴로 보여서 쓰지 않습니다.
 
 ## 업데이트를 자동으로 하지 않는 이유
 
