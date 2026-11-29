@@ -123,15 +123,19 @@ const graph = ForceGraph()(document.getElementById("graph"))
     if (scale > 1.1 || n.id === selected || (match && match.has(n.id))) {
       ctx.font = (11 / scale + 1.5) + "px -apple-system, 'Apple SD Gothic Neo', sans-serif";
       ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.fillStyle = "#d9ddf0";
-      ctx.fillText(n.title, n.x, n.y + r + 2);
+      ctx.fillText(n.id === selected || n.title.length <= 16 ? n.title : n.title.slice(0, 15) + "…", n.x, n.y + r + 2);
     }
     ctx.globalAlpha = 1;
   })
   .nodePointerAreaPaint((n, color, ctx) => { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(n.x, n.y, radius(n) + 3, 0, 7); ctx.fill(); })
-  .cooldownTicks(120)
+  .d3VelocityDecay(0.3)
+  .cooldownTicks(150)
   .onEngineStop(() => { if (!window.__fitted) { window.__fitted = true; graph.zoomToFit(400, 90); } })
   .onNodeClick(n => open(n.id))
   .onBackgroundClick(() => closePanel());
+
+graph.d3Force("charge").strength(-260);
+graph.d3Force("link").distance(70);
 
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 function renderBody(n) {
