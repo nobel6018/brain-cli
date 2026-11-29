@@ -1,0 +1,103 @@
+---
+name: brain
+description: 여러 vault(개인, 회사, 가족 등)로 나뉜 마크다운 지식 저장소를 찾고 기록한다. "브레인에서 찾아줘", "예전에 뭐라고 결정했지", "이거 브레인에 남겨줘", "결정 기록해줘", repo 문서를 브레인에 연결해 달라는 요청, 브레인 그래프를 보여 달라는 요청에 쓴다. 프로젝트 맥락이 필요한 작업을 시작할 때 먼저 찾아보는 데도 쓴다. 인자: ask, capture, ingest, resolve, lint, visualize.
+---
+
+# brain
+
+지식은 vault별 git 저장소의 마크다운에 있다. 검색 엔진은 없다. 목차(INDEX.md)와 grep으로 찾는다. 동기화는 훅이 한다.
+
+CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (아래에서 `brain`).
+
+먼저 `brain vault list`로 이 컴퓨터의 vault 이름, 경로, 담는 범위(scope)를 확인한다.
+
+## ask: 찾기
+
+1. 관련 vault의 `INDEX.md`를 읽는다. 한 줄 요약(description)이 답이면 노트를 열지 않고 답한다
+2. 목차로 안 되면 `rg -i -l "<키워드>" <vault 경로들> --glob '!INDEX.md'`. 안 나오면 동의어, 영어 표현, 도구 이름으로 바꿔 다시 찾는다
+3. 초성 질의는 `brain search ㄱㅎㅇ`
+4. 노트는 필요한 절(## 결정, ## 현재 상태 등)만 읽는다. 답에 근거 노트 경로를 붙인다
+5. 번복된 결정은 목차에 없다. 노트에서 `superseded_by`를 만나면 따라가 최신 결정으로 답한다
+
+## capture: 기록
+
+1. 남길 후보를 표로 보여 주고 확인받기 전에는 쓰지 않는다
+
+   | type | 제목 | vault | description(목차 한 줄) |
+   |---|---|---|---|
+
+   vault는 각 vault의 scope로 고른다. 애매하면 `?`를 붙여 묻는다. 한 번 push한 내용은 다른 vault로 옮겨도 git 기록에 남으므로, 팀 vault에 개인 내용이 들어가지 않게 여기서 막는다
+2. 같은 대상이 있는지 INDEX.md와 rg로 먼저 확인한다. 있으면 그 노트를 고친다
+3. 관련 노트 링크를 1~2개 제안한다(그래프가 이 링크로 이어진다). 팀 vault 노트는 같은 vault 노트만 링크한다
+4. 아래 "노트 형식"대로 쓰고 `brain lint`로 오류 0을 확인한다. 커밋, push, INDEX.md는 훅이 한다
+
+## ingest: repo 문서 연결
+
+1. 대상 repo의 `docs/`와 README를 읽는다
+2. 문서마다 `sources/<repo>--<문서>.md` Source 노트: `origin: repo`, `repo`(홈 기준 경로), `path`, `commit`(`git rev-parse --short HEAD`), 요약 3~5줄. 원본을 복사하지 않는다
+3. 문서에서 나온 Project, Concept, Decision 후보는 capture 절차로 확인받는다
+
+## resolve: 충돌 정리
+
+동기화 중 같은 줄을 두 사람이 고치면 양쪽 내용이 `> [!conflict] c-...` 블록으로 남는다. SessionStart 출력이나 `brain conflicts`로 보인다.
+
+1. 블록의 두 내용과 노트 나머지를 읽고 합친 안을 보여 준다. 서로 모순이면 어느 쪽을 택할지 묻는다(Decision이면 날짜가 늦은 쪽, 명시적으로 번복한 쪽, owner 순으로 제안)
+2. 확인받으면 블록을 합친 내용으로 바꾼다. frontmatter 블록이면 frontmatter 값을 고치고 블록을 지운다
+3. `brain lint`로 미해결 충돌이 없는지 확인한다
+
+## visualize
+
+`brain visualize` (`--vault <이름>`으로 하나만). 노드를 누르면 본문이 열린다.
+
+## 노트 형식
+
+질문마다 Claude가 읽는 것은 INDEX.md 전체와 노트 1~2개다. 목차 한 줄과 노트 본문을 짧고 바로 쓸 수 있게 쓴다.
+
+- 한 노트에 한 주제. 바뀌는 속도가 다른 사실(프로젝트 현황과 결정)은 나눈다
+- `description`은 결론을 80자 이내로. 목차만 읽고 답할 수 있게
+- repo에서 알 수 있는 것(코드 구조, 설정 값)은 복사하지 않고 파일 경로만 적는다
+- 한 줄에 사실 하나, 불릿. 볼드, 장식, 반복 없음. 날짜는 절대 날짜
+- 영어 이름, 약어, 옛 이름은 `aliases`에 (grep이 찾게)
+- 본문에 H1을 쓰지 않는다(title과 중복). 아래 절 이름을 그대로 쓴다
+
+| type | 폴더 | 본문 절 |
+|---|---|---|
+| Decision | decisions/ (파일 이름 앞에 날짜) | 결정, 이유(3개 이하), 버린 안, 다시 볼 조건. frontmatter에 date, status(active, superseded), superseded_by |
+| Project | projects/ | 목표, 현재 상태(날짜), 위치(repo 경로, URL), 결정(링크), 다음 할 일 |
+| Concept | concepts/ | 정의(한 줄), 쓰는 법, 함정. 일반 지식은 쓰지 않는다 |
+| Person, Org | people/, orgs/ | 역할, 연락 경로, 관련 프로젝트 |
+| Source | sources/ | frontmatter 포인터, 요약 3~5줄 |
+| Journal | journal/ | 한 일 불릿. 남길 사실은 다른 노트로 옮긴다 |
+
+```markdown
+---
+title: 세션 저장소는 Redis를 쓰지 않고 DynamoDB로
+type: Decision
+status: active
+date: 2026-11-29
+description: 운영할 서버를 늘리지 않으려고 세션도 DynamoDB TTL로 둔다
+aliases: [session store, redis]
+owner: someone@example.com
+---
+
+## 결정
+세션은 DynamoDB 테이블 sessions에 TTL 1시간으로 저장한다
+
+## 이유
+- Redis를 쓰면 운영할 클러스터가 하나 늘어난다
+
+## 버린 안
+- ElastiCache Redis: 비용과 운영 부담
+
+## 다시 볼 조건
+세션 읽기가 초당 수천 건을 넘을 때
+
+관련: [[auth-service]]
+```
+
+파일 이름은 ASCII kebab-case. 번복할 때는 옛 노트를 지우지 않고 `status: superseded`, `superseded_by`를 단다. 팀 vault 노트에는 `owner`(이메일 또는 이메일 앞부분)를 단다.
+
+## Claude 자동 메모리와 나누기
+
+- 자동 메모리: 나와 일하는 방식, 선호, 피드백. 매 세션 로드된다
+- brain: 프로젝트 사실, 결정과 이유, 개념, 문서 포인터. 필요할 때 찾고, 다른 컴퓨터와 동료 세션도 같이 본다

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>brain graph</title>
+<style>
+  :root { --bg:#04050c; --panel:#0b0e1c; --line:#1d2340; --text:#e6e8f2; --mute:#8a90ad; --accent:#8fb3ff; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font:14px/1.6 -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", sans-serif; overflow:hidden; }
+  #stars { position:fixed; inset:0; z-index:0; }
+  #graph { position:fixed; inset:0; z-index:1; }
+  .bar { position:fixed; top:16px; left:16px; z-index:3; display:flex; gap:8px; align-items:center; }
+  .bar input { width:260px; padding:9px 12px; border-radius:8px; border:1px solid var(--line); background:var(--panel);
+    color:var(--text); font-size:16px; outline:none; }
+  .bar input:focus { border-color:var(--accent); }
+  .bar .meta { color:var(--mute); font-size:12px; }
+  .legend { position:fixed; left:16px; bottom:16px; z-index:3; background:var(--panel); border:1px solid var(--line);
+    border-radius:8px; padding:10px 12px; font-size:12px; color:var(--mute); display:grid; gap:4px; }
+  .legend .row { display:flex; align-items:center; gap:8px; }
+  .dot { width:10px; height:10px; border-radius:50%; display:inline-block; }
+  .sq { width:10px; height:10px; transform:rotate(45deg); display:inline-block; border:1.5px solid var(--mute); }
+  .ring { width:10px; height:10px; border-radius:50%; display:inline-block; border:2px solid; }
+  #panel { position:fixed; top:0; right:0; bottom:0; width:min(520px, 100vw); z-index:4; background:var(--panel);
+    border-left:1px solid var(--line); transform:translateX(100%); transition:transform .18s ease; display:flex; flex-direction:column; }
+  #panel.open { transform:none; }
+  #panel header { padding:18px 20px 12px; border-bottom:1px solid var(--line); }
+  #panel h1 { margin:0 0 6px; font-size:19px; line-height:1.35; }
+  #panel .sub { color:var(--mute); font-size:12px; word-break:break-all; }
+  #panel .close { position:absolute; top:10px; right:10px; width:44px; height:44px; border:0; background:none;
+    color:var(--mute); font-size:22px; cursor:pointer; }
+  #panel .scroll { overflow:auto; padding:8px 20px 40px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .chip { font-size:11px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); color:var(--mute); }
+  .chip.warn { border-color:#f0a24a; color:#f0a24a; } .chip.err { border-color:#ff5f6d; color:#ff5f6d; }
+  table.fm { width:100%; border-collapse:collapse; margin:12px 0; font-size:12px; }
+  table.fm td { border-top:1px solid var(--line); padding:5px 6px; vertical-align:top; word-break:break-word; }
+  table.fm td:first-child { color:var(--mute); width:110px; }
+  .md a { color:var(--accent); } .md code { background:#151a31; padding:1px 5px; border-radius:4px; font-size:12.5px; }
+  .md pre { background:#0f1328; padding:10px 12px; border-radius:8px; overflow:auto; } .md pre code { background:none; padding:0; }
+  .md blockquote { margin:10px 0; padding:6px 12px; border-left:3px solid var(--line); color:#c5c9dc; }
+  .md blockquote.conflict { border-left-color:#ff5f6d; background:#1c0f16; }
+  .md table { border-collapse:collapse; } .md td, .md th { border:1px solid var(--line); padding:4px 8px; }
+  .md a.broken { color:var(--mute); text-decoration:line-through; }
+  h3.sec { font-size:12px; color:var(--mute); font-weight:600; margin:22px 0 6px; letter-spacing:.02em; }
+  .back a { display:block; padding:6px 0; color:var(--accent); text-decoration:none; min-height:32px; }
+  @media (max-width:640px) { .bar input { width:calc(100vw - 32px); } .bar .meta, .legend { display:none; } }
+</style>
+</head>
+<body>
+<canvas id="stars"></canvas>
+<div id="graph"></div>
+<div class="bar"><input id="q" placeholder="제목 검색 (초성 가능)" autocomplete="off"><span class="meta" id="meta"></span></div>
+<div class="legend" id="legend"></div>
+<aside id="panel"><button class="close" id="close" aria-label="닫기">×</button>
+  <header><h1 id="p-title"></h1><div class="sub" id="p-sub"></div><div class="chips" id="p-chips"></div></header>
+  <div class="scroll"><table class="fm" id="p-fm"></table><div class="md" id="p-body"></div>
+    <h3 class="sec">이 노트를 가리키는 노트</h3><div class="back" id="p-back"></div></div>
+</aside>
+<script>/*VENDOR*/</script>
+<script>
+const DATA = /*DATA*/null;
+const TYPE_COLOR = { Project:"#7fb2ff", Decision:"#ffc36b", Concept:"#8be3c9", Person:"#f59ac4", Org:"#c4a2ff",
+  Source:"#9fb0c8", Journal:"#e8e3a1", "기타":"#8a90ad" };
+const CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+const teamVaults = new Set(DATA.vaults.filter(v => v.team).map(v => v.name));
+const byId = new Map(DATA.nodes.map(n => [n.id, n]));
+const norm = s => String(s).normalize("NFC").trim().toLowerCase();
+const resolve = (key, vault) => DATA.resolve[vault + "\x1f" + norm(key)] || DATA.resolve[norm(key)];
+
+// 별: 정적인 점 몇 백 개. 화면 크기가 바뀔 때만 다시 그린다
+function drawStars() {
+  const c = document.getElementById("stars"), dpr = devicePixelRatio || 1;
+  c.width = innerWidth * dpr; c.height = innerHeight * dpr; c.style.width = innerWidth + "px"; c.style.height = innerHeight + "px";
+  const g = c.getContext("2d"); g.scale(dpr, dpr);
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const n = Math.round(innerWidth * innerHeight / 2600);
+  for (let i = 0; i < n; i++) {
+    const r = rnd() < 0.92 ? 0.3 + rnd() * 0.7 : 1 + rnd() * 0.8;
+    const tint = rnd(); g.fillStyle = tint < 0.1 ? "#b8c8ff" : tint < 0.16 ? "#ffe2c0" : "#ffffff";
+    g.globalAlpha = 0.25 + rnd() * 0.6; g.beginPath(); g.arc(rnd() * innerWidth, rnd() * innerHeight, r, 0, 7); g.fill();
+  }
+}
+drawStars(); addEventListener("resize", drawStars);
+
+const back = new Map(); DATA.nodes.forEach(n => back.set(n.id, []));
+DATA.links.forEach(l => back.get(l.target).push(l.source));
+const deg = new Map(DATA.nodes.map(n => [n.id, 0]));
+DATA.links.forEach(l => { deg.set(l.source, deg.get(l.source) + 1); deg.set(l.target, deg.get(l.target) + 1); });
+
+let match = null, selected = null;
+const chosung = ch => { const c = ch.charCodeAt(0); return c >= 0xac00 && c <= 0xd7a3 ? CHO[Math.floor((c - 0xac00) / 588)] : ch.toLowerCase(); };
+function fuzzy(q, t) {
+  q = q.replace(/\s/g, ""); t = t.replace(/\s/g, ""); if (!q) return true;
+  for (let i = 0; i + q.length <= t.length; i++) {
+    let ok = true;
+    for (let j = 0; j < q.length && ok; j++) ok = CHO.includes(q[j]) ? chosung(t[i + j]) === q[j] : q[j].toLowerCase() === t[i + j].toLowerCase();
+    if (ok) return true;
+  }
+  return false;
+}
+const radius = n => 4 + Math.min(6, Math.sqrt(deg.get(n.id)) * 2);
+
+const graph = ForceGraph()(document.getElementById("graph"))
+  .backgroundColor("rgba(0,0,0,0)")
+  .graphData({ nodes: DATA.nodes, links: DATA.links.map(l => ({ ...l })) })
+  .nodeId("id").nodeLabel(n => n.title)
+  .linkColor(l => l.kind === "supersede" ? "rgba(255,195,107,.55)" : "rgba(190,205,255,.18)")
+  .linkWidth(l => l.kind === "supersede" ? 1.2 : 0.8)
+  .linkLineDash(l => l.kind === "supersede" ? [3, 3] : null)
+  .linkDirectionalArrowLength(l => l.kind === "supersede" ? 4 : 0).linkDirectionalArrowRelPos(1)
+  .nodeCanvasObject((n, ctx, scale) => {
+    const r = radius(n), dim = match && !match.has(n.id);
+    ctx.globalAlpha = dim ? 0.12 : n.status === "superseded" ? 0.35 : 1;
+    ctx.fillStyle = TYPE_COLOR[n.type] || TYPE_COLOR["기타"];
+    ctx.beginPath();
+    if (teamVaults.has(n.vault)) { ctx.moveTo(n.x, n.y - r * 1.2); ctx.lineTo(n.x + r * 1.2, n.y); ctx.lineTo(n.x, n.y + r * 1.2); ctx.lineTo(n.x - r * 1.2, n.y); ctx.closePath(); }
+    else ctx.arc(n.x, n.y, r, 0, 2 * Math.PI);
+    ctx.fill();
+    const ring = n.conflict ? "#ff5f6d" : n.stale ? "#f0a24a" : n.id === selected ? "#ffffff" : null;
+    if (ring) { ctx.lineWidth = 2 / scale + 0.6; ctx.strokeStyle = ring; ctx.stroke(); }
+    if (scale > 1.1 || n.id === selected || (match && match.has(n.id))) {
+      ctx.font = (11 / scale + 1.5) + "px -apple-system, 'Apple SD Gothic Neo', sans-serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.fillStyle = "#d9ddf0";
+      ctx.fillText(n.title, n.x, n.y + r + 2);
+    }
+    ctx.globalAlpha = 1;
+  })
+  .nodePointerAreaPaint((n, color, ctx) => { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(n.x, n.y, radius(n) + 3, 0, 7); ctx.fill(); })
+  .cooldownTicks(120)
+  .onEngineStop(() => { if (!window.__fitted) { window.__fitted = true; graph.zoomToFit(400, 90); } })
+  .onNodeClick(n => open(n.id))
+  .onBackgroundClick(() => closePanel());
+
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function renderBody(n) {
+  const src = n.body.replace(/\[\[([^\]]+)\]\]/g, (_, inner) => {
+    const [target, label] = inner.split("|"); const id = resolve(target.split("#")[0], n.vault);
+    return id ? '<a href="#" data-id="' + esc(id) + '">' + esc(label || target) + "</a>" : '<a class="broken">' + esc(label || target) + "</a>";
+  });
+  const html = DOMPurify.sanitize(marked.parse(src), { ADD_ATTR: ["data-id"] });
+  const el = document.getElementById("p-body"); el.innerHTML = html;
+  el.querySelectorAll("blockquote").forEach(b => { if (b.textContent.trim().startsWith("[!conflict]")) b.classList.add("conflict"); });
+  el.querySelectorAll("a[data-id]").forEach(a => a.addEventListener("click", e => { e.preventDefault(); open(a.dataset.id, true); }));
+  el.querySelectorAll("a[href^='http']").forEach(a => { a.target = "_blank"; a.rel = "noopener"; });
+}
+function open(id, focus) {
+  const n = byId.get(id); if (!n) return;
+  selected = id; location.hash = "select=" + encodeURIComponent(id);
+  document.getElementById("p-title").textContent = n.title;
+  document.getElementById("p-sub").textContent = n.vault + " / " + n.rel;
+  const chips = [n.type, n.vault + (teamVaults.has(n.vault) ? " (팀)" : "")].map(t => '<span class="chip">' + esc(t) + "</span>");
+  if (n.status === "superseded") chips.push('<span class="chip warn">번복됨</span>');
+  if (n.conflict) chips.push('<span class="chip err">충돌 미해결</span>');
+  if (n.stale) chips.push('<span class="chip warn">' + esc(n.stale) + "</span>");
+  document.getElementById("p-chips").innerHTML = chips.join("");
+  document.getElementById("p-fm").innerHTML = Object.entries(n.fm).filter(([k]) => k !== "title")
+    .map(([k, v]) => "<tr><td>" + esc(k) + "</td><td>" + esc(Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : v) + "</td></tr>").join("");
+  renderBody(n);
+  const bl = back.get(id).map(s => byId.get(s));
+  document.getElementById("p-back").innerHTML = bl.length ? bl.map(b => '<a href="#" data-id="' + esc(b.id) + '">' + esc(b.title) + "</a>").join("") : '<span class="sub">없음</span>';
+  document.querySelectorAll("#p-back a").forEach(a => a.addEventListener("click", e => { e.preventDefault(); open(a.dataset.id, true); }));
+  document.getElementById("panel").classList.add("open");
+  if (focus && n.x !== undefined) { graph.centerAt(n.x, n.y, 400); }
+}
+function closePanel() { selected = null; document.getElementById("panel").classList.remove("open"); history.replaceState(null, "", " "); }
+document.getElementById("close").onclick = closePanel;
+addEventListener("keydown", e => { if (e.key === "Escape") closePanel(); });
+
+document.getElementById("q").addEventListener("input", e => {
+  const q = e.target.value.trim();
+  match = q ? new Set(DATA.nodes.filter(n => fuzzy(q, n.title) || fuzzy(q, n.rel)).map(n => n.id)) : null;
+});
+document.getElementById("q").addEventListener("keydown", e => {
+  if (e.key === "Enter" && match && match.size) open([...match][0], true);
+});
+
+const types = [...new Set(DATA.nodes.map(n => n.type))];
+document.getElementById("legend").innerHTML = types.map(t => '<div class="row"><span class="dot" style="background:' + (TYPE_COLOR[t] || TYPE_COLOR["기타"]) + '"></span>' + esc(t) + "</div>").join("")
+  + (teamVaults.size ? '<div class="row"><span class="sq"></span>팀 vault</div>' : "")
+  + '<div class="row"><span class="ring" style="border-color:#ff5f6d"></span>충돌 미해결</div>'
+  + '<div class="row"><span class="ring" style="border-color:#f0a24a"></span>원본이 바뀐 요약</div>';
+document.getElementById("meta").textContent = DATA.vaults.map(v => v.title).join(", ") + " | 노트 " + DATA.nodes.length + "개 | " + DATA.built;
+
+const m = location.hash.match(/^#select=(.+)$/);
+if (m) setTimeout(() => open(decodeURIComponent(m[1]), true), 300);
+</script>
+</body>
+</html>

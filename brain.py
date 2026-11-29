@@ -1,0 +1,1005 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml>=6"]
+# ///
+"""brain: 여러 vault(개인, 회사, 가족 등)를 하나로 다루는 마크다운 지식 저장소 CLI.
+
+vault 하나는 git 저장소 하나다. 이 컴퓨터에 어떤 vault가 있는지는 ~/.config/brain/vaults.json 에,
+vault 자체 설정(담는 범위, 팀 여부, Teams 웹훅, 구성원)은 각 vault의 .brain/config.json 에 둔다.
+
+검색 엔진은 두지 않는다. Claude가 INDEX.md를 먼저 읽고 grep으로 찾는다.
+2026-11-24 실측: 노트 58개, 질의 10개에서 grep 10/10, 벡터 검색(e5-large) 6/8.
+
+명령: setup, vault, sync, index, search(초성), lint, conflicts, visualize. 사용법은 README.md 참고.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+import urllib.request
+import webbrowser
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import yaml
+
+HOME = Path.home()
+TOOL_DIR = Path(__file__).resolve().parent
+REGISTRY = Path(os.environ.get("BRAIN_VAULTS") or HOME / ".config" / "brain" / "vaults.json")
+TYPES = ["Project", "Decision", "Concept", "Person", "Org", "Source", "Journal"]
+FOLDERS = {"Project": "projects", "Decision": "decisions", "Concept": "concepts", "Person": "people",
+           "Org": "orgs", "Source": "sources", "Journal": "journal"}
+NOT_NOTES = {"README.md", "CLAUDE.md", "INDEX.md"}
+SKIP_DIRS = {".git", ".brain", ".obsidian", "node_modules", "skill", "tools"}
+HOOK_MARK = "brain.py\" sync"
+CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+FRESH_SECONDS = 300  # 프롬프트마다 도는 훅은 5분에 한 번만 네트워크를 쓴다
+JOURNAL_IN_INDEX = 10
+INDEX_TOKEN_LIMIT = 8000  # 넘으면 2단 목차로 나눌 때
+BODY_CHAR_LIMIT = 1500  # 약 1k 토큰
+DESC_CHAR_LIMIT = 80
+CONFLICT_RE = re.compile(r"^> \[!conflict\] (c-[0-9a-z-]+)", re.M)
+
+
+# ---------- 공통 ----------
+
+def run(cmd, cwd=None, timeout=30, env=None):
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=timeout, env={**os.environ, **(env or {})})
+
+
+def git(repo: Path, *args, timeout=30):
+    # 충돌 처리 중 rebase --continue가 편집기를 띄우지 않게
+    return run(["git", *args], cwd=repo, timeout=timeout, env={"GIT_EDITOR": "true", "GIT_TERMINAL_PROMPT": "0"})
+
+
+def first_line(s: str) -> str:
+    lines = (s or "").strip().splitlines()
+    return lines[0] if lines else "알 수 없는 오류"
+
+
+def expand(p: str) -> Path:
+    return Path(os.path.expanduser(str(p)))
+
+
+def short_home(p: Path) -> str:
+    try:
+        return "~/" + p.resolve().relative_to(HOME.resolve()).as_posix()
+    except ValueError:
+        return str(p)
+
+
+# ---------- vault ----------
+
+@dataclass
+class Vault:
+    name: str
+    path: Path
+    remote: str = ""
+    cfg: dict = field(default_factory=dict)
+
+    @property
+    def team(self) -> bool:
+        return bool(self.cfg.get("team"))
+
+    @property
+    def scope(self) -> str:
+        return str(self.cfg.get("scope") or "")
+
+
+def read_registry() -> list[dict]:
+    if not REGISTRY.exists():
+        return []
+    return json.loads(REGISTRY.read_text(encoding="utf-8")).get("vaults", [])
+
+
+def write_registry(items: list[dict]) -> None:
+    REGISTRY.parent.mkdir(parents=True, exist_ok=True)
+    REGISTRY.write_text(json.dumps({"vaults": items}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def vault_cfg(path: Path) -> dict:
+    p = path / ".brain" / "config.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+
+def vaults(only: str | None = None) -> list[Vault]:
+    out = []
+    for it in read_registry():
+        path = expand(it["path"])
+        if (path / ".git").exists() and (only is None or it["name"] == only):
+            out.append(Vault(it["name"], path, it.get("remote", ""), vault_cfg(path)))
+    return out
+
+
+def vault_template(name: str) -> dict:
+    return {"name": name, "title": name, "scope": "이 vault에 담을 것을 한 줄로", "team": False,
+            "email_domain": "", "members": {}, "teams": {"webhook": ""}}
+
+
+def register(name: str, path: Path, remote: str, log) -> None:
+    items = [it for it in read_registry() if it["name"] != name]
+    items.append({"name": name, "path": short_home(path), "remote": remote})
+    write_registry(items)
+    log(f"vault {name}: {short_home(path)} 등록")
+
+
+def cmd_vault(args) -> int:
+    log = print
+    if args.action == "list":
+        regs = read_registry()
+        if not regs:
+            print(f"등록된 vault 없음. brain vault add <이름> <원격 주소> [경로]  (목록 파일 {REGISTRY})")
+        for it in regs:
+            path = expand(it["path"])
+            cfg = vault_cfg(path) if path.exists() else {}
+            state = "" if (path / ".git").exists() else " (clone 안 됨)"
+            team = " [팀]" if cfg.get("team") else ""
+            print(f"{it['name']}{team}\t{it['path']}{state}\t{cfg.get('scope', '')}")
+        return 0
+    path = expand(args.path) if args.path else HOME / "brain" / args.name
+    if not (path / ".git").exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        r = run(["git", "clone", args.remote, str(path)], timeout=300)
+        if r.returncode != 0:
+            print(f"clone 실패: {first_line(r.stderr)}")
+            return 1
+        log(f"clone 완료: {path}")
+    cfgp = path / ".brain" / "config.json"
+    if not cfgp.exists():
+        cfgp.parent.mkdir(parents=True, exist_ok=True)
+        cfgp.write_text(json.dumps(vault_template(args.name), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        log(f"{cfgp} 를 만들었습니다. scope(담을 것)를 채우세요")
+    register(args.name, path, args.remote, log)
+    return 0
+
+
+# ---------- 노트 읽기 ----------
+
+FM_RE = re.compile(r"^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)", re.S)
+H1_RE = re.compile(r"^#\s+(.+)$", re.M)
+FENCE_RE = re.compile(r"^(\x60{3,}|~{3,}).*?^\1\s*$", re.S | re.M)
+INLINE_CODE_RE = re.compile(r"\x60[^\x60\n]*\x60")
+LINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
+BULLET_RE = re.compile(r"^\s*[-*]\s+(?:\[[^\]]*\]\s*)?(.+)$", re.M)
+
+
+@dataclass
+class Note:
+    repo: str
+    path: Path
+    rel: str
+    fm: dict
+    body: str
+    title: str
+    fm_error: str | None = None
+    links: list = field(default_factory=list)
+
+    @property
+    def id(self) -> str:
+        return f"{self.repo}/{self.rel}"
+
+    @property
+    def type(self):
+        return self.fm.get("type")
+
+    @property
+    def conflicts(self) -> list[str]:
+        return CONFLICT_RE.findall(self.body)
+
+    @property
+    def description(self) -> str:
+        d = self.fm.get("description")
+        if not d:
+            m = BULLET_RE.search(self.body.replace("\x60", ""))
+            d = m.group(1) if m else ""
+        d = LINK_RE.sub(lambda m: m.group(1).split("|")[-1], str(d).replace("\x60", "")).strip()
+        return d if len(d) <= 90 else d[:89] + "…"
+
+
+def norm(s: str) -> str:
+    return unicodedata.normalize("NFC", str(s)).strip().lower()
+
+
+def split_fm(text: str):
+    """(frontmatter 원문 또는 None, dict, 본문, 오류)"""
+    m = FM_RE.match(text)
+    if not m:
+        return None, {}, text, None
+    try:
+        fm = yaml.safe_load(m.group(1)) or {}
+        if not isinstance(fm, dict):
+            return m.group(1), {}, text[m.end():], "frontmatter가 key: value 형태가 아님"
+        return m.group(1), fm, text[m.end():], None
+    except yaml.YAMLError as e:
+        return m.group(1), {}, text[m.end():], first_line(str(e))
+
+
+def load_notes(vs: list[Vault] | None = None) -> list[Note]:
+    notes = []
+    for v in (vs if vs is not None else vaults()):
+        for p in sorted(v.path.rglob("*.md")):
+            parts = p.relative_to(v.path).parts
+            if any(part in SKIP_DIRS for part in parts):
+                continue
+            rel = "/".join(parts)
+            if rel in NOT_NOTES:
+                continue
+            _, fm, body, err = split_fm(p.read_text(encoding="utf-8"))
+            h1 = H1_RE.search(body)
+            title = str(fm.get("title") or (h1.group(1).strip() if h1 else p.stem))
+            n = Note(v.name, p, rel, fm, body, title, err)
+            clean = INLINE_CODE_RE.sub("", FENCE_RE.sub("", body))
+            n.links = [norm(t.split("|")[0].split("#")[0]) for t in LINK_RE.findall(clean)]
+            notes.append(n)
+    return notes
+
+
+class Links:
+    """Obsidian과 같은 규칙(파일 이름, 폴더/파일 경로, 제목, aliases). 같은 vault를 먼저 찾는다."""
+
+    def __init__(self, notes):
+        self.by_vault, self.all = {}, {}
+        for n in notes:
+            for k in [n.path.stem, n.rel[:-3], n.title, *(n.fm.get("aliases") or [])]:
+                self.by_vault.setdefault(n.repo, {}).setdefault(norm(k), n)
+                self.all.setdefault(norm(k), n)
+
+    def resolve(self, key: str, from_vault: str) -> Note | None:
+        key = norm(str(key).strip("[]"))
+        return self.by_vault.get(from_vault, {}).get(key) or self.all.get(key)
+
+
+# ---------- INDEX.md ----------
+
+def render_index(v: Vault, notes) -> str:
+    mine = [n for n in notes if n.repo == v.name]
+    lines = [f"# {v.name} 목차 (자동 생성, 고치지 않음. 번복된 결정과 오래된 일지는 빠짐, grep으로 찾음)", ""]
+    for t in TYPES:
+        group = [n for n in mine if n.type == t and not (t == "Decision" and n.fm.get("status") == "superseded")]
+        group.sort(key=lambda n: (str(n.fm.get("date") or ""), n.rel), reverse=t in ("Decision", "Journal"))
+        if t == "Journal":
+            group = group[:JOURNAL_IN_INDEX]
+        if not group:
+            continue
+        lines += [f"## {FOLDERS[t]}", ""]
+        for n in group:
+            tag = ""
+            if t == "Decision":
+                tag = f" ({n.fm.get('date', '')})"
+            if n.conflicts:
+                tag += " (충돌 미해결)"
+            desc = f": {n.description}" if n.description else ""
+            lines.append(f"- [{n.title}]({n.rel}){tag}{desc}")
+        lines.append("")
+    rest = [n for n in mine if n.type not in TYPES]
+    if rest:
+        lines += ["## 기타", ""] + [f"- [{n.title}]({n.rel})" for n in rest] + [""]
+    return "\n".join(lines)
+
+
+def write_indexes(vs: list[Vault]) -> list[str]:
+    notes = load_notes(vaults())
+    changed = []
+    for v in vs:
+        p = v.path / "INDEX.md"
+        text = render_index(v, notes)
+        if not p.exists() or p.read_text(encoding="utf-8") != text:
+            p.write_text(text, encoding="utf-8", newline="\n")
+            changed.append(v.name)
+    return changed
+
+
+def cmd_index(args) -> int:
+    changed = write_indexes(vaults())
+    print("INDEX.md 갱신: " + (", ".join(changed) if changed else "변경 없음"))
+    return 0
+
+
+# ---------- 충돌 해결 ----------
+# 원칙: 기계적인 충돌(INDEX.md, 목록 필드, 겹치지 않는 줄)은 자동으로 합친다.
+# 본문 같은 줄이 겹치면 양쪽을 모두 남긴 [!conflict] 블록으로 바꿔 push하고, 사람이 다음 세션에서 정리한다.
+
+def show_stage(repo: Path, stage: int, f: str) -> str | None:
+    r = git(repo, "show", f":{stage}:{f}")
+    return r.stdout if r.returncode == 0 else None
+
+
+def author(repo: Path, rev: str, f: str | None = None) -> dict:
+    args = ["log", "-1", "--format=%an%x1f%ae%x1f%cI", rev] + (["--", f] if f else [])
+    parts = git(repo, *args).stdout.strip().split("\x1f")
+    return {"name": parts[0], "email": parts[1], "at": parts[2][:16].replace("T", " ")} if len(parts) == 3 else {}
+
+
+def merge_value(b, o, t):
+    """3-way 값 병합. (값, 충돌 여부). o=원격(먼저 올린 쪽), t=내 것."""
+    if o == t:
+        return o, False
+    if o == b:
+        return t, False
+    if t == b:
+        return o, False
+    if isinstance(o, list) and isinstance(t, list):
+        return o + [x for x in t if x not in o], False  # aliases 같은 목록은 합집합
+    return o, True
+
+
+def merge_fm(b_raw, o_raw, t_raw):
+    """(frontmatter 원문, 충돌한 키 목록)"""
+    if o_raw == t_raw or t_raw == b_raw:
+        return o_raw, []
+    if o_raw == b_raw:
+        return t_raw, []
+    b, o, t = (split_fm(f"---\n{x}\n---\n")[1] if x is not None else {} for x in (b_raw, o_raw, t_raw))
+    out, clashes = {}, []
+    for k in list(o) + [k for k in t if k not in o]:
+        val, clash = merge_value(b.get(k), o.get(k), t.get(k))
+        if clash:
+            clashes.append((k, o.get(k), t.get(k)))
+        if val is not None:
+            out[k] = val
+    return yaml.safe_dump(out, allow_unicode=True, sort_keys=False).rstrip("\n"), clashes
+
+
+def merge_text(repo: Path, base: str, ours: str, theirs: str) -> tuple[str, int]:
+    with tempfile.TemporaryDirectory() as d:
+        paths = []
+        for name, text in (("ours", ours), ("base", base), ("theirs", theirs)):
+            p = Path(d) / name
+            p.write_text(text, encoding="utf-8", newline="\n")
+            paths.append(str(p))
+        r = run(["git", "merge-file", "-p", "-L", "o", "-L", "b", "-L", "t", *paths], cwd=repo)
+        return r.stdout, max(r.returncode, 0)
+
+
+MARKER_RE = re.compile(r"^<<<<<<< o\n(.*?)^=======\n(.*?)^>>>>>>> t\n", re.S | re.M)
+
+
+def to_callouts(text: str, cid: str, up: dict, me: dict) -> str:
+    def quote(s):
+        return "".join(f"> {line}".rstrip() + "\n" for line in s.splitlines())
+
+    def repl(m):
+        return (f"> [!conflict] {cid} 같은 줄을 동시에 고쳤습니다. 하나로 합친 뒤 이 블록을 지우세요\n"
+                f"> **{up.get('name', '원격')} ({up.get('at', '')}, 먼저 올림)**\n{quote(m.group(1))}>\n"
+                f"> **{me.get('name', '나')} ({me.get('at', '')})**\n{quote(m.group(2))}")
+    return MARKER_RE.sub(repl, text)
+
+
+def resolve_file(v: Vault, f: str, upstream: str) -> dict | None:
+    """충돌 파일 하나를 정리해 작업 트리에 쓴다. 사람이 볼 충돌이면 기록을 돌려준다."""
+    repo = v.path
+    base, ours, theirs = (show_stage(repo, s, f) for s in (1, 2, 3))  # rebase 중: 2=원격, 3=내 커밋
+    target = repo / f
+    if f == "INDEX.md":
+        target.write_text(ours or theirs or "", encoding="utf-8", newline="\n")  # 끝나고 다시 만든다
+        return None
+    if ours is None or theirs is None:  # 한쪽은 지우고 한쪽은 고침: 고친 쪽을 살린다
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(ours if ours is not None else theirs, encoding="utf-8", newline="\n")
+        return None
+    if not f.endswith(".md"):
+        keep = target.with_name(f"{target.stem}.conflict-{socket.gethostname()}{target.suffix}")
+        keep.write_text(theirs, encoding="utf-8", newline="\n")
+        target.write_text(ours, encoding="utf-8", newline="\n")
+        return None
+    up, me = author(repo, upstream, f), author(repo, "REBASE_HEAD")
+    stamp = datetime.now().strftime("%Y%m%d")
+    cid = f"c-{stamp}-{hashlib.sha1(f'{f}{time.time()}'.encode()).hexdigest()[:6]}"
+    bp, op, tp = (split_fm(x or "") for x in (base, ours, theirs))
+    fm_raw, clashes = merge_fm(bp[0], op[0], tp[0])
+    body, n = merge_text(repo, bp[2], op[2], tp[2])
+    body = to_callouts(body, cid, up, me)
+    if clashes:
+        rows = "".join(f"> - {k}: {up.get('name', '원격')} {o!r}, {me.get('name', '나')} {t!r}\n" for k, o, t in clashes)
+        body = f"\n> [!conflict] {cid} frontmatter 값이 다릅니다. 지금은 먼저 올린 값을 두었습니다\n{rows}" + body
+    text = (f"---\n{fm_raw}\n---\n" if fm_raw is not None else "") + body
+    target.write_text(text, encoding="utf-8", newline="\n")
+    if not (n or clashes):
+        return None
+    _, fm, _, _ = split_fm(text)
+    return {"id": cid, "vault": v.name, "path": f, "title": str(fm.get("title") or Path(f).stem),
+            "owner": fm.get("owner"), "upstream": up, "mine": me}
+
+
+def rebase_onto_upstream(v: Vault) -> tuple[list[dict], str | None]:
+    found = []
+    upstream = git(v.path, "rev-parse", "@{u}").stdout.strip()  # rebase 중에는 HEAD가 브랜치를 떠나 @{u}가 안 풀린다
+    r = git(v.path, "rebase", "-q", upstream)
+    for _ in range(50):
+        if r.returncode == 0:
+            return found, None
+        files = [x for x in git(v.path, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if x]
+        if not files:
+            if not (v.path / ".git" / "rebase-merge").exists() and not (v.path / ".git" / "rebase-apply").exists():
+                return found, first_line(r.stderr or r.stdout)
+            r = git(v.path, "rebase", "--skip")  # 합치고 나니 바뀐 것이 없는 커밋
+            continue
+        for f in files:
+            rec = resolve_file(v, f, upstream)
+            if rec:
+                found.append(rec)
+        git(v.path, "add", "-A")
+        r = git(v.path, "rebase", "--continue")
+    git(v.path, "rebase", "--abort")
+    return [], "충돌 정리가 끝나지 않아 되돌림, 직접 확인 필요"
+
+
+# ---------- Teams 알림 ----------
+
+def person(v: Vault, email: str | None, name: str | None = None) -> dict | None:
+    if not email:
+        return None
+    email = str(email)
+    dom = v.cfg.get("email_domain") or ""
+    if "@" not in email and dom:
+        email = f"{email}@{dom}"
+    m = (v.cfg.get("members") or {}).get(email)
+    if m:
+        return {"upn": m.get("upn") or email, "name": m.get("name") or name or email.split("@")[0]}
+    if dom and email.endswith("@" + dom):
+        return {"upn": email, "name": name or email.split("@")[0]}
+    return {"upn": None, "name": name or email.split("@")[0]}
+
+
+def web_url(remote: str, path: str) -> str:
+    m = re.match(r"(?:https://|git@)github\.com[/:]([^/]+)/(.+?)(?:\.git)?$", remote or "")
+    return f"https://github.com/{m.group(1)}/{m.group(2)}/blob/HEAD/{path}" if m else ""
+
+
+def teams_card(v: Vault, rec: dict, remote: str) -> dict:
+    roles = [("owner", person(v, rec.get("owner"))),
+             ("직전 작성자", person(v, rec["upstream"].get("email"), rec["upstream"].get("name"))),
+             ("겹친 사람", person(v, rec["mine"].get("email"), rec["mine"].get("name")))]
+    seen, mentions, facts = set(), [], []
+    for role, p in roles:
+        if not p:
+            continue
+        tag = f"<at>{p['name']}</at>" if p["upn"] else p["name"]
+        facts.append({"title": role, "value": tag})
+        if p["upn"] and p["upn"] not in seen:
+            seen.add(p["upn"])
+            mentions.append({"type": "mention", "text": f"<at>{p['name']}</at>",
+                             "mentioned": {"id": p["upn"], "name": p["name"]}})
+    who = " ".join(m["text"] for m in mentions)
+    url = web_url(remote, rec["path"])
+    body = [{"type": "TextBlock", "text": f"{who} brain 노트 충돌, 정리가 필요합니다".strip(), "wrap": True, "weight": "Bolder"},
+            {"type": "FactSet", "facts": [{"title": "노트", "value": f"{rec['title']} ({rec['vault']}/{rec['path']})"},
+                                          {"title": "충돌 ID", "value": rec["id"]}, *facts]},
+            {"type": "TextBlock", "wrap": True, "isSubtle": True,
+             "text": "양쪽 내용을 모두 남겨 두었습니다. 셋 중 한 명이 Claude Code에서 /brain 으로 합친 안을 확인하고 정리하면 됩니다."}]
+    card = {"type": "AdaptiveCard", "$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "version": "1.4",
+            "body": body, "msteams": {"entities": mentions, "width": "Full"}}
+    if url:
+        card["actions"] = [{"type": "Action.OpenUrl", "title": "노트 열기", "url": url}]
+    return {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]}
+
+
+def notify(v: Vault, recs: list[dict]) -> list[str]:
+    """push가 끝난 뒤 부른다. 실패한 알림은 .git/brain-notify.json 에 남겨 다음 동기화 때 다시 보낸다."""
+    pending_p = v.path / ".git" / "brain-notify.json"
+    pending = json.loads(pending_p.read_text(encoding="utf-8")) if pending_p.exists() else []
+    queue = pending + recs
+    if not queue:
+        return []
+    hook = (v.cfg.get("teams") or {}).get("webhook") or ""
+    dry = os.environ.get("BRAIN_NOTIFY_DRYRUN")
+    problems, left = [], []
+    if not v.team:
+        return []
+    if not hook and not dry:
+        pending_p.unlink(missing_ok=True)
+        return [f"{v.name}: Teams 웹훅이 없어 충돌 알림 {len(queue)}건 생략 (.brain/config.json teams.webhook)"]
+    for rec in queue:
+        payload = teams_card(v, rec, v.remote)
+        if dry:
+            with open(dry, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            continue
+        try:
+            req = urllib.request.Request(hook, data=json.dumps(payload).encode(), method="POST",
+                                         headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=10).read()
+        except Exception as e:
+            left.append(rec)
+            problems.append(f"{v.name}: Teams 알림 실패 {rec['id']} ({e}), 다음 동기화 때 다시 보냄")
+    if left:
+        pending_p.write_text(json.dumps(left, ensure_ascii=False), encoding="utf-8")
+    else:
+        pending_p.unlink(missing_ok=True)
+    return problems
+
+
+# ---------- sync ----------
+# 시점(훅):
+#   SessionStart  sync pull   : 로컬 변경 커밋, 받기, 합치기, 올리기
+#   UserPromptSubmit sync fresh: 마지막 확인 뒤 5분이 지났고 작업 트리가 깨끗할 때만 fast-forward로 받기
+#   Stop          sync push   : 바뀐 게 있으면 목차 갱신, 커밋, 합치기, 올리기. 없으면 네트워크 안 씀
+#   brain 명령(visualize 등) 직전: fresh와 같되 5분 조건 없이
+
+def dirty(repo: Path) -> bool:
+    return bool(git(repo, "status", "--porcelain").stdout.strip())
+
+
+def commit_local(repo: Path, msg: str | None = None) -> bool:
+    if not dirty(repo):
+        return False
+    git(repo, "add", "-A")
+    msg = msg or f"brain: {socket.gethostname()} {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+    return git(repo, "commit", "-q", "-m", msg).returncode == 0
+
+
+def counts(repo: Path) -> tuple[int, int]:
+    r = git(repo, "rev-list", "--left-right", "--count", "HEAD...@{u}")
+    if r.returncode != 0:
+        return 0, 0
+    a, b = r.stdout.split()
+    return int(a), int(b)
+
+
+def has_upstream(repo: Path) -> bool:
+    return git(repo, "rev-parse", "--abbrev-ref", "@{u}").returncode == 0
+
+
+def stamp(repo: Path) -> Path:
+    return repo / ".git" / "brain-last-fetch"
+
+
+def fetch(repo: Path, timeout=20) -> str | None:
+    r = git(repo, "fetch", "-q", timeout=timeout)
+    stamp(repo).write_text(str(time.time()), encoding="utf-8")
+    return None if r.returncode == 0 else first_line(r.stderr)
+
+
+def sync_fresh(v: Vault, max_age: int) -> list[str]:
+    repo = v.path
+    try:
+        last = float(stamp(repo).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        last = 0
+    if time.time() - last < max_age or dirty(repo) or not has_upstream(repo):
+        return []
+    err = fetch(repo, timeout=8)
+    if err:
+        return []  # 프롬프트마다 도는 훅이라 네트워크 문제는 조용히 넘기고 Stop에서 다시 시도
+    ahead, behind = counts(repo)
+    if behind and not ahead:
+        before = set(n.id for n in load_notes([v]) if n.conflicts)
+        git(repo, "merge", "-q", "--ff-only", "@{u}")
+        new = [n for n in load_notes([v]) if n.conflicts and n.id not in before]
+        return [f"{v.name}: 동료가 만든 충돌 표시가 들어옴 {n.rel}" for n in new]
+    return []
+
+
+def sync_full(v: Vault, network_only_if_ahead: bool) -> list[str]:
+    repo, problems = v.path, []
+    if dirty(repo):
+        try:
+            write_indexes([v])
+        except Exception as e:  # 목차 실패가 동기화를 막지 않게
+            problems.append(f"{v.name}: INDEX.md 갱신 실패 ({e})")
+        commit_local(repo)
+    if not has_upstream(repo):
+        return problems
+    if network_only_if_ahead and counts(repo)[0] == 0 and not (repo / ".git" / "brain-notify.json").exists():
+        return problems
+    recs = []
+    for attempt in range(3):  # 동시에 push하면 한쪽이 거절된다. 다시 받아 합치고 올린다
+        err = fetch(repo)
+        if err:
+            return problems + [f"{v.name}: fetch 실패 ({err})"]
+        ahead, behind = counts(repo)
+        if behind and not ahead:
+            git(repo, "merge", "-q", "--ff-only", "@{u}")
+        elif behind and ahead:
+            found, err = rebase_onto_upstream(v)
+            if err:
+                return problems + [f"{v.name}: 합치기 실패, 직접 확인 필요 ({err})"]
+            recs += found
+            if write_indexes([v]):
+                commit_local(repo, f"brain: INDEX.md 다시 생성 ({socket.gethostname()})")
+        if counts(repo)[0] == 0:
+            break
+        r = git(repo, "push", "-q", timeout=20)
+        if r.returncode == 0:
+            break
+        if attempt == 2:
+            problems.append(f"{v.name}: push 실패 ({first_line(r.stderr)})")
+    for rec in recs:
+        problems.append(f"{v.name}: 충돌 {rec['id']} {rec['path']} (양쪽 내용을 남김, /brain 으로 정리)")
+    problems += notify(v, recs)
+    return problems
+
+
+def cmd_sync(args) -> int:
+    """훅에서 돌기 때문에 실패해도 세션을 막지 않는다. 문제와 충돌만 한 줄씩 출력한다."""
+    out = []
+    for v in vaults():
+        try:
+            if args.direction == "fresh":
+                out += sync_fresh(v, FRESH_SECONDS)
+            else:
+                out += sync_full(v, network_only_if_ahead=args.direction == "push")
+        except subprocess.TimeoutExpired:
+            out.append(f"{v.name}: git 시간 초과, 네트워크 확인 필요")
+    if args.direction == "pull":
+        open_ = [n for n in load_notes() if n.conflicts]
+        out += [f"미해결 충돌 {n.repo}/{n.rel} ({', '.join(n.conflicts)}). /brain 으로 합친 안을 보여 주고 확인받아 정리" for n in open_]
+    for line in out:
+        print(f"[brain] {line}")
+    return 0
+
+
+def fresh_before_command() -> None:
+    for v in vaults():
+        try:
+            sync_fresh(v, 0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+# ---------- search (초성) ----------
+
+def chosung(ch: str) -> str:
+    c = ord(ch)
+    return CHO[(c - 0xAC00) // 588] if 0xAC00 <= c <= 0xD7A3 else ch.lower()
+
+
+def fuzzy_contains(q: str, text: str) -> bool:
+    """'ㄱㅎㅇ', '박ㅅ'처럼 초성과 완성형이 섞인 질의를 공백 무시하고 맞춘다."""
+    q, t = q.replace(" ", ""), text.replace(" ", "")
+
+    def same(a, b):
+        return chosung(b) == a if a in CHO else a.lower() == b.lower()
+    return any(all(same(a, b) for a, b in zip(q, t[i:i + len(q)])) for i in range(len(t) - len(q) + 1))
+
+
+def cmd_search(args) -> int:
+    """초성 질의 전용. 일반 키워드는 grep(rg)이 더 빠르고 정확하다."""
+    q = " ".join(args.query).strip()
+    paths = {v.name: v.path for v in vaults()}
+    hits = [n for n in load_notes() if any(fuzzy_contains(q, s) for s in
+            [n.title, n.path.stem, *(str(a) for a in n.fm.get("aliases") or [])])]
+    if not hits:
+        print("결과 없음" + ("" if any(ch in CHO for ch in q) else " (일반 키워드는 rg로 찾을 것)"))
+    for n in hits:
+        print(f"{paths[n.repo] / n.rel}\t[{n.repo}] {n.title}")
+    return 0
+
+
+# ---------- lint ----------
+
+def source_stale(n: Note) -> str | None:
+    repo, path, commit = n.fm.get("repo"), n.fm.get("path"), n.fm.get("commit")
+    if not (repo and path and commit):
+        return "origin=repo 이면 repo, path, commit 필요"
+    local = HOME / str(repo)
+    if not (local / ".git").exists():
+        return None  # 이 머신에 없는 repo는 건너뜀
+    r = git(local, "log", "--oneline", f"{commit}..HEAD", "--", str(path))
+    if r.returncode != 0:
+        return f"커밋 {commit}을 {repo}에서 찾지 못함"
+    if r.stdout.strip():
+        return f"원본이 그 뒤로 {len(r.stdout.strip().splitlines())}번 바뀜, 요약 갱신 필요"
+    return None
+
+
+def estimate_tokens(text: str) -> int:
+    """대략치. 한글은 글자당 약 0.7토큰, 그 밖은 4글자당 1토큰으로 센다."""
+    hangul = sum(1 for ch in text if "\uac00" <= ch <= "\ud7a3")
+    return int(hangul * 0.7 + (len(text) - hangul) / 4)
+
+
+def format_warnings(n: Note) -> list[str]:
+    """토큰을 아끼는 노트 형식 점검. 경고만 한다."""
+    out = []
+    desc = str(n.fm.get("description") or "").strip()
+    if n.type != "Journal":
+        if not desc:
+            out.append("description 필요 (목차 한 줄이 답이 되게 결론을 씀)")
+        elif len(desc) > DESC_CHAR_LIMIT:
+            out.append(f"description {len(desc)}자, {DESC_CHAR_LIMIT}자 이내로")
+    body = n.body.strip()
+    if len(body) > BODY_CHAR_LIMIT:
+        out.append(f"본문 {len(body)}자, {BODY_CHAR_LIMIT}자를 넘으면 주제별로 나누기")
+    h1 = H1_RE.search(n.body)
+    if h1 and norm(h1.group(1)) == norm(n.title):
+        out.append("본문 H1이 title과 같음, 지우기")
+    if n.type == "Decision" and not re.search(r"^## 결정\s*$", n.body, re.M):
+        out.append("Decision에 '## 결정' 절 필요")
+    return out
+
+
+def cmd_lint(args) -> int:
+    vs = vaults()
+    team = {v.name for v in vs if v.team}
+    notes = load_notes(vs)
+    links = Links(notes)
+    errors, warns = [], []
+    for n in notes:
+        where = n.id
+        if not n.rel.isascii() or " " in n.rel:
+            errors.append(f"{where}: 파일 이름은 ASCII kebab-case (macOS NFD, Windows 금지 문자 문제)")
+        if n.fm_error:
+            errors.append(f"{where}: frontmatter 오류 {n.fm_error}")
+            continue
+        for cid in n.conflicts:
+            errors.append(f"{where}: 미해결 충돌 {cid}")
+        if n.type not in TYPES:
+            errors.append(f"{where}: type은 {', '.join(TYPES)} 중 하나 (현재 {n.type})")
+        for key in n.links:
+            t = links.resolve(key, n.repo)
+            if not t:
+                warns.append(f"{where}: 깨진 링크 [[{key}]]")
+            elif t.repo != n.repo and n.repo in team:
+                errors.append(f"{where}: 팀 vault에서 다른 vault로 링크 [[{key}]] -> {t.repo} (동료에게는 깨진 링크이고 제목이 드러남)")
+        if n.type == "Decision":
+            if not n.fm.get("date"):
+                warns.append(f"{where}: Decision에 date 필요")
+            if n.fm.get("status") == "superseded" and not (n.fm.get("superseded_by") and links.resolve(n.fm["superseded_by"], n.repo)):
+                warns.append(f"{where}: superseded면 superseded_by에 새 결정 경로 필요")
+        if n.type == "Source" and n.fm.get("origin") == "repo":
+            msg = source_stale(n)
+            if msg:
+                warns.append(f"{where}: {msg}")
+        warns += [f"{where}: {w}" for w in format_warnings(n)]
+    for v in vs:
+        tokens = estimate_tokens(render_index(v, notes))
+        if tokens > INDEX_TOKEN_LIMIT:
+            warns.append(f"{v.name}/INDEX.md: 약 {tokens}토큰, 2단 목차로 나눌 때")
+    for label, items in (("오류", errors), ("경고", warns)):
+        for it in items:
+            print(f"[{label}] {it}")
+    print(f"노트 {len(notes)}개: 오류 {len(errors)}, 경고 {len(warns)}")
+    return 1 if errors else 0
+
+
+def cmd_conflicts(args) -> int:
+    hits = [n for n in load_notes() if n.conflicts]
+    for n in hits:
+        print(f"{n.path}\t{', '.join(n.conflicts)}")
+    if not hits:
+        print("미해결 충돌 없음")
+    return 0
+
+
+# ---------- visualize ----------
+
+VENDOR = {  # 한 번 받아 캐시에 두고, 그 뒤로는 네트워크 없이 HTML에 넣는다. 해시가 다르면 쓰지 않는다
+    "force-graph.min.js": ("https://cdn.jsdelivr.net/npm/force-graph@1.52.1/dist/force-graph.min.js",
+                           "dd7ed6871d5d715c1bf3d06281a652c9c77e613f445f31a48778e6ec07f46173"),
+    "marked.umd.js": ("https://cdn.jsdelivr.net/npm/marked@18.3.0/lib/marked.umd.js",
+                      "f8c7f128939415995e2219e8a84bec42fab27f5980d22e361339e6901da5eadf"),
+    "purify.min.js": ("https://cdn.jsdelivr.net/npm/dompurify@3.5.0/dist/purify.min.js",
+                      "f69a46022ab1f53e969c8ebbca98172c8995785a9b3be72ea4a12d25b1a1bf67"),
+}
+
+
+def cache_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA") if os.name == "nt" else os.environ.get("XDG_CACHE_HOME")
+    return Path(base or HOME / ".cache") / "brain" / "vendor"
+
+
+def vendor_js(name: str) -> str:
+    url, sha = VENDOR[name]
+    p = cache_dir() / name
+    if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest() != sha:
+        data = urllib.request.urlopen(url, timeout=30).read()
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise RuntimeError(f"{name} 해시가 다름, 받지 않음")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    return p.read_text(encoding="utf-8")
+
+
+def graph_data(vs: list[Vault]) -> dict:
+    notes = load_notes(vaults())
+    names = {v.name for v in vs}
+    links = Links(notes)
+    shown = [n for n in notes if n.repo in names]
+    ids = {n.id for n in shown}
+    edges, resolve = [], {}
+    for n in shown:
+        for key in n.links:
+            t = links.resolve(key, n.repo)
+            if t and t.id in ids and t.id != n.id:
+                edges.append({"source": n.id, "target": t.id, "kind": "link"})
+        by = n.fm.get("superseded_by")
+        t = links.resolve(by, n.repo) if by else None
+        if t and t.id in ids:
+            edges.append({"source": n.id, "target": t.id, "kind": "supersede"})
+    for key, n in links.all.items():
+        if n.id in ids:
+            resolve[key] = n.id
+    for v in names:
+        for key, n in links.by_vault.get(v, {}).items():
+            resolve[f"{v}\x1f{key}"] = n.id
+    nodes = []
+    for n in shown:
+        stale = source_stale(n) if n.type == "Source" and n.fm.get("origin") == "repo" else None
+        nodes.append({"id": n.id, "vault": n.repo, "title": n.title, "type": n.type or "기타", "rel": n.rel,
+                      "status": n.fm.get("status"), "conflict": bool(n.conflicts), "stale": stale,
+                      "desc": n.description, "body": n.body,
+                      "fm": json.loads(json.dumps(n.fm, ensure_ascii=False, default=str))})
+    uniq = {(e["source"], e["target"], e["kind"]): e for e in edges}
+    return {"nodes": nodes, "links": list(uniq.values()), "resolve": resolve,
+            "vaults": [{"name": v.name, "title": v.cfg.get("title") or v.name, "team": v.team} for v in vs],
+            "built": datetime.now().strftime("%Y-%m-%d %H:%M")}
+
+
+def cmd_visualize(args) -> int:
+    fresh_before_command()
+    vs = vaults(args.vault)
+    if not vs:
+        print("보여 줄 vault가 없습니다 (brain vault list)")
+        return 1
+    tpl = (TOOL_DIR / "graph.html").read_text(encoding="utf-8")
+    data = json.dumps(graph_data(vs), ensure_ascii=False).replace("</", "<\\/")
+    js = "\n".join(vendor_js(n).replace("</script", "<\\/script") for n in VENDOR)
+    html = tpl.replace("/*VENDOR*/", js).replace("/*DATA*/null", data)
+    out = Path(args.out) if args.out else Path(tempfile.gettempdir()) / "brain-graph.html"
+    out.write_text(html, encoding="utf-8")
+    print(f"그래프: {out}")
+    if not args.no_open:
+        webbrowser.open(out.resolve().as_uri())
+    return 0
+
+
+# ---------- setup ----------
+
+def ensure_vaults(log):
+    if not read_registry():
+        log("등록된 vault가 없습니다. brain vault add <이름> <원격 주소> [경로] 로 추가하세요")
+    for it in read_registry():
+        path = expand(it["path"])
+        if (path / ".git").exists():
+            log(f"vault {it['name']}: 있음")
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        r = run(["git", "clone", it["remote"], str(path)], timeout=300)
+        log(f"vault {it['name']}: " + ("clone 완료" if r.returncode == 0 else f"clone 실패 {first_line(r.stderr)}"))
+    for v in vaults():
+        if v.team:
+            email = git(v.path, "config", "user.email").stdout.strip()
+            if not person(v, email) or not person(v, email)["upn"]:
+                log(f"vault {v.name}: git user.email({email})로는 Teams 멘션이 안 됩니다. "
+                    f".brain/config.json members에 넣거나 회사 메일로 설정하세요")
+
+
+def ensure_skill(log) -> None:
+    src = TOOL_DIR / "skill" / "brain"
+    dst = HOME / ".claude" / "skills" / "brain"
+    if dst.exists() or dst.is_symlink():
+        same = dst.resolve() == src.resolve()
+        log("스킬: " + ("연결됨" if same else f"{dst}에 다른 것이 있어 건너뜀"))
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        dst.symlink_to(src, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        run(["cmd", "/c", "mklink", "/J", str(dst), str(src)])  # 관리자 권한 없이 되는 디렉터리 정션
+    log(f"스킬: {dst} 연결")
+
+
+def hook_cmd(direction: str) -> str:
+    script = Path(__file__).resolve()
+    try:
+        shown = "$HOME/" + script.relative_to(HOME.resolve()).as_posix()
+    except ValueError:
+        shown = script.as_posix()
+    return f'uv run --quiet --script "{shown}" sync {direction}'
+
+
+HOOKS = (("SessionStart", "startup|resume", "pull", 30), ("UserPromptSubmit", None, "fresh", 10), ("Stop", None, "push", 30))
+
+
+def ensure_hooks(log) -> None:
+    p = HOME / ".claude" / "settings.json"
+    data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    hooks = data.setdefault("hooks", {})
+    added = []
+    for event, matcher, direction, timeout in HOOKS:
+        groups = hooks.setdefault(event, [])
+        mine = [h for g in groups for h in g.get("hooks", []) if HOOK_MARK in h.get("command", "")]
+        if mine:
+            for h in mine:  # 도구 위치가 바뀌었으면 경로만 고친다
+                if h["command"] != hook_cmd(direction):
+                    h["command"] = hook_cmd(direction)
+                    added.append(f"{event} 경로")
+            continue
+        group = {"hooks": [{"type": "command", "command": hook_cmd(direction), "timeout": timeout}]}
+        if matcher:
+            group = {"matcher": matcher, **group}
+        groups.append(group)
+        added.append(event)
+    if added:
+        if p.exists():
+            shutil.copy2(p, p.with_name("settings.json.bak-brain"))
+        p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    log("훅: " + (f"{', '.join(added)} 추가 (백업 settings.json.bak-brain)" if added else "등록됨"))
+
+
+def cmd_update(args) -> int:
+    """도구 저장소를 직접 갱신한다. 훅이 세션마다 이 코드를 실행하므로 자동으로는 받지 않는다."""
+    repo = TOOL_DIR
+    if fetch(repo):
+        print("fetch 실패")
+        return 1
+    log = git(repo, "log", "--oneline", "HEAD..@{u}").stdout.strip()
+    if not log:
+        print("최신입니다")
+        return 0
+    print("받을 변경:\n" + log)
+    if not args.yes:
+        print("적용하려면 brain update --yes")
+        return 0
+    r = git(repo, "merge", "--ff-only", "-q", "@{u}")
+    print("갱신 완료" if r.returncode == 0 else f"갱신 실패 {first_line(r.stderr)}")
+    return r.returncode
+
+
+def cmd_setup(args) -> int:
+    log = lambda m: print(f"[setup] {m}")
+    for tool in ("git", "uv"):
+        if not shutil.which(tool):
+            log(f"{tool}가 없습니다. 설치 후 다시 실행하세요")
+            return 1
+    ensure_vaults(log)
+    ensure_skill(log)
+    ensure_hooks(log)
+    if not shutil.which("rg"):
+        log("rg(ripgrep)가 없으면 grep으로도 되지만 설치를 권장 (Windows: winget install BurntSushi.ripgrep.MSVC)")
+    return 0
+
+
+def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")  # Windows 콘솔 cp949 대비
+    ap = argparse.ArgumentParser(prog="brain")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("sync")
+    s.add_argument("direction", choices=["pull", "push", "fresh"])
+    s.set_defaults(func=cmd_sync)
+    s = sub.add_parser("vault", help="vault 목록과 추가")
+    s.add_argument("action", choices=["list", "add"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("remote", nargs="?")
+    s.add_argument("path", nargs="?")
+    s.set_defaults(func=cmd_vault)
+    s = sub.add_parser("search", help="초성 검색")
+    s.add_argument("query", nargs="+")
+    s.set_defaults(func=cmd_search)
+    s = sub.add_parser("visualize", help="그래프 HTML을 만들어 브라우저로 연다")
+    s.add_argument("--vault")
+    s.add_argument("--out")
+    s.add_argument("--no-open", action="store_true")
+    s.set_defaults(func=cmd_visualize)
+    sub.add_parser("index").set_defaults(func=cmd_index)
+    sub.add_parser("lint").set_defaults(func=cmd_lint)
+    sub.add_parser("conflicts").set_defaults(func=cmd_conflicts)
+    sub.add_parser("setup").set_defaults(func=cmd_setup)
+    s = sub.add_parser("update", help="도구 저장소 갱신 (변경 내용을 먼저 보여 줌)")
+    s.add_argument("--yes", action="store_true")
+    s.set_defaults(func=cmd_update)
+    args = ap.parse_args()
+    if args.cmd == "vault" and args.action == "add" and not (args.name and args.remote):
+        ap.error("brain vault add <이름> <원격 주소> [경로]")
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

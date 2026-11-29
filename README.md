@@ -1,0 +1,91 @@
+# brain-cli
+
+Claude Code에서 쓰는 마크다운 지식 저장소 도구입니다. 지식은 vault(git 저장소)마다 나눠 두고, 이 도구 하나로 찾고, 기록하고, 동기화하고, 그래프로 봅니다.
+
+- 검색 엔진이 없습니다. Claude가 vault마다 자동 생성되는 `INDEX.md` 목차를 읽고 `rg`로 찾습니다
+- 동기화는 git과 Claude Code 훅입니다. 서버가 없습니다
+- vault는 몇 개든 둡니다(개인, 회사, 가족). vault마다 원격 저장소가 따로 있어서 회사 저장소에는 회사 노트만 올라갑니다
+- 여럿이 같은 vault를 쓰면 충돌을 자동으로 정리하고, 사람이 봐야 하는 충돌만 표시해 Teams로 알립니다
+
+## 설치
+
+필요한 것: git, [uv](https://docs.astral.sh/uv/), (권장) ripgrep. Windows는 Git Bash에서 실행합니다.
+
+```sh
+git clone https://github.com/nobel6018/brain-cli.git ~/brain-cli
+uv run --script ~/brain-cli/brain.py vault add work https://github.com/your-org/brain.git ~/work/brain
+uv run --script ~/brain-cli/brain.py setup
+```
+
+`setup`이 하는 일:
+- `~/.config/brain/vaults.json`에 등록된 vault 중 없는 것을 clone
+- 스킬을 `~/.claude/skills/brain`에 연결 (Windows는 디렉터리 정션)
+- `~/.claude/settings.json`에 훅 3개 추가 (백업 `settings.json.bak-brain`)
+- 팀 vault의 git 이메일로 Teams 멘션이 되는지 검사
+
+## 명령
+
+| 명령 | 하는 일 |
+|---|---|
+| `vault list`, `vault add <이름> <원격> [경로]` | vault 목록, 추가(clone, `.brain/config.json` 틀 생성) |
+| `sync pull\|push\|fresh` | 훅이 부르는 동기화 |
+| `index` | INDEX.md 다시 생성 |
+| `search <초성>` | 초성 검색(`ㄱㅎㅇ`, `박ㅅ`). 일반 키워드는 rg |
+| `lint` | 형식, 깨진 링크, 미해결 충돌, 번복 표시, 낡은 Source 요약 |
+| `conflicts` | 미해결 충돌 목록 |
+| `visualize [--vault 이름]` | 그래프 HTML을 만들어 브라우저로 엶. 노드를 누르면 본문 |
+| `update [--yes]` | 이 도구 갱신. 받을 커밋을 먼저 보여 줌 |
+
+## vault 설정 `.brain/config.json`
+
+```json
+{
+  "name": "work",
+  "title": "회사",
+  "scope": "회사 제품, 고객사, 회사 결정",
+  "team": true,
+  "email_domain": "example.com",
+  "members": {"me@personal.example": {"upn": "me@example.com", "name": "홍길동"}},
+  "teams": {"webhook": ""}
+}
+```
+
+- `scope`: 기록할 때 Claude가 어느 vault에 넣을지 고르는 기준
+- `team`: 여럿이 쓰는 vault. 충돌 알림을 보내고, 다른 vault 노트로 링크하면 lint 오류(동료에게는 깨진 링크이고 제목이 드러남)
+- `members`, `email_domain`: git 이메일을 Teams 계정(UPN)으로 바꾸는 표
+- `teams.webhook`: Teams Workflows의 "웹훅 요청을 받으면 채널에 게시" 흐름 URL. vault마다 다른 채널로 보낼 수 있음
+
+## 동기화 시점
+
+| 훅 | 동작 |
+|---|---|
+| SessionStart | 로컬 변경 커밋, 받기, 합치기, 올리기. 미해결 충돌을 Claude에게 알림 |
+| UserPromptSubmit | 마지막 확인 뒤 5분이 지났고 작업 트리가 깨끗할 때만 fast-forward로 받기 |
+| Stop | 바뀐 게 있으면 목차 갱신, 커밋, 합치기, 올리기. 없으면 네트워크를 쓰지 않음 |
+
+push가 거절되면(동시에 올림) 다시 받아 합치고 3번까지 올립니다.
+
+## 충돌 처리
+
+| 충돌 | 처리 |
+|---|---|
+| INDEX.md | 다시 생성 |
+| frontmatter 목록(aliases 등) | 합집합 |
+| frontmatter 값 | 먼저 올린 값을 두고 `[!conflict]` 블록에 양쪽 값 |
+| 본문, 겹치지 않는 줄 | 자동으로 합침 |
+| 본문, 같은 줄 | 양쪽을 `[!conflict]` 블록으로 남겨 올림 |
+| 한쪽 삭제, 한쪽 수정 | 수정본 유지 |
+
+`[!conflict]` 블록이 있으면 lint 오류가 나고, 다음 세션에서 Claude가 합친 안을 보여 주고 확인받아 정리합니다. 팀 vault면 push한 쪽이 노트 owner, 직전 작성자, 자신을 Teams로 멘션합니다.
+
+## 그래프
+
+`visualize`는 force-graph, marked, DOMPurify를 처음 한 번 jsDelivr에서 받아 캐시(`~/.cache/brain/vendor`, Windows는 `%LOCALAPPDATA%\brain\vendor`)에 둡니다. 버전과 SHA-256이 코드에 고정돼 있어 다른 파일은 쓰지 않습니다. 그 뒤로는 오프라인에서도 열립니다. HTML은 임시 폴더에 매번 새로 만듭니다.
+
+## 업데이트를 자동으로 하지 않는 이유
+
+훅이 세션마다 이 도구를 실행합니다. 자동으로 받으면 이 저장소에 push된 코드가 다음 세션에 모든 사용자 컴퓨터에서 바로 실행됩니다. `brain update`로 바뀔 커밋을 보고 직접 받습니다.
+
+## 라이선스
+
+MIT
