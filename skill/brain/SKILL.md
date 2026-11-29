@@ -34,7 +34,10 @@ CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (�
 ## ingest: repo 문서 연결
 
 1. 대상 repo의 `docs/`와 README를 읽는다
-2. 문서마다 `sources/<repo>--<문서>.md` Source 노트: `origin: repo`, `repo`(홈 기준 경로), `path`, `commit`(`git rev-parse --short HEAD`), 요약 3~5줄. 원본을 복사하지 않는다
+2. 문서마다 `sources/<repo>--<문서>.md` Source 노트: `origin: repo`, `repo`(원격 이름 `owner/name`, `git -C <클론> config --get remote.origin.url`에서. 예: `example-org/api`), `path`, `commit`(`git rev-parse --short HEAD`), 요약 3~5줄. 원본을 복사하지 않는다
+   - 로컬 경로(`~/...`)는 쓰지 않는다. 동료 컴퓨터에서는 클론 위치가 다르다. 각 컴퓨터의 brain이 이름으로 클론을 찾는다
+   - 본문에서 다른 repo의 파일을 가리킬 때도 repo 이름과 repo 안 경로로 쓴다(`example-org/api`의 `docs/a.md`). 공유 vault에서 홈 경로를 쓰면 lint가 경고한다
+   - 클론을 못 찾으면 `brain repo list`로 보고, 찾는 곳 밖의 클론은 `brain repo set <owner/name> <경로>`로 지정한다
 3. 문서에서 나온 Project, Concept, Decision 후보는 capture 절차로 확인받는다
 
 ## review: 후보 확인
@@ -78,7 +81,7 @@ CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (�
 - 한 노트에 한 주제. 바뀌는 속도가 다른 사실(프로젝트 현황과 결정)은 나눈다
 - `description`은 결론을 80자 이내로. 목차만 읽고 답할 수 있게
 - 본문은 description에 없는 내용부터 쓴다. 첫 줄이 description을 되풀이하면 lint가 경고한다
-- repo에서 알 수 있는 것(코드 구조, 설정 값)은 복사하지 않고 파일 경로만 적는다
+- repo에서 알 수 있는 것(코드 구조, 설정 값)은 복사하지 않고 repo 이름과 repo 안 경로만 적는다
 - 한 줄에 사실 하나, 불릿. 볼드, 장식, 반복 없음. 날짜는 절대 날짜
 - 영어 이름, 약어, 옛 이름은 `aliases`에 (grep이 찾게)
 - 본문에 H1을 쓰지 않는다(title과 중복)
@@ -87,7 +90,7 @@ CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (�
 | type | 폴더 | 본문 절 |
 |---|---|---|
 | Decision | decisions/ (파일 이름 앞에 날짜) | 절: 결정(description에 없는 구체 내용), 이유(3개 이하), 버린 안, 다시 볼 조건. frontmatter에 date, status(active, superseded), superseded_by |
-| Project | projects/ | 절: 목표, 현재 상태(날짜), 위치(repo 경로, URL), 결정(링크), 다음 할 일 |
+| Project | projects/ | 절: 목표, 현재 상태(날짜), 위치(repo 이름, URL), 결정(링크), 다음 할 일 |
 | Concept | concepts/ | 불릿: 쓰는 법, 함정. 일반 지식은 쓰지 않는다 |
 | Person, Org | people/, orgs/ | 불릿: 역할, 연락 경로, 관련 프로젝트 |
 | Source | sources/ | frontmatter 포인터, 요약 불릿 3~5줄 |

@@ -32,10 +32,11 @@ uv run --script ~/brain-cli/brain.py setup
 | `sync pull\|push\|fresh` | 훅이 부르는 동기화 |
 | `index` | INDEX.md 다시 생성 |
 | `search <초성>` | 초성 검색(`ㄱㅎㅇ`, `박ㅅ`). 일반 키워드는 rg |
-| `lint` | 형식, 깨진 링크, 미해결 충돌, 번복 표시, 낡은 Source 요약 |
+| `lint` | 형식, 깨진 링크, 미해결 충돌, 번복 표시, 낡은 Source 요약, 공유 vault 노트의 로컬 경로 |
 | `conflicts` | 미해결 충돌 목록 |
 | `visualize [--vault 이름]` | 그래프 HTML을 만들어 브라우저로 엶. 노드를 누르면 본문 |
 | `review [--scan\|--done <id...>\|--reject <id...>\|--enable\|--disable]` | 후보 제안. 인자 없이는 대기 후보 JSON |
+| `repo list`, `repo set <owner/name> <경로>`, `repo migrate [--write]` | Source 노트가 가리키는 repo와 이 컴퓨터의 클론 위치, 직접 지정, 옛 경로 형식을 이름으로 바꾸기 |
 | `update [--yes]` | 이 도구 갱신. 받을 커밋을 먼저 보여 줌 |
 
 ## vault 설정 `.brain/config.json`
@@ -56,6 +57,18 @@ uv run --script ~/brain-cli/brain.py setup
 - `shared`: 여럿이 같이 쓰는 vault(회사 팀, 가족 등). 충돌 알림을 보내고, 다른 vault 노트로 링크하면 lint 오류(동료에게는 깨진 링크이고 제목이 드러남)
 - `members`, `email_domain`: git 이메일을 Teams 계정(UPN)으로 바꾸는 표
 - `teams.webhook`: Teams Workflows의 "웹훅 요청을 받으면 채널에 게시" 흐름 URL. vault마다 다른 채널로 보낼 수 있음
+
+## repo 가리키기
+
+Source 노트의 `repo`는 원격 이름 `owner/name`(예: `example-org/api`)입니다. 로컬 경로는 컴퓨터마다 달라서, 동료가 다른 폴더에 클론하면 낡음 검사와 머지 감지가 그 repo를 건너뜁니다.
+
+- 클론 위치는 컴퓨터마다 `~/.config/brain/repos.json`에 둡니다. 없거나, 그 경로가 사라졌거나, origin이 다르면 다시 찾습니다
+- 찾는 곳은 등록된 vault의 부모 폴더, 캐시에 있는 repo의 부모 폴더, 홈 아래 두 단계(`~/*`, `~/*/*`)입니다. origin 주소(https, ssh, `.git` 유무와 상관없이)의 `owner/name`이 같은 클론을 씁니다
+- 찾기는 `lint`, `review --scan`, `repo` 명령만 합니다. 훅(`sync`)은 찾지 않고 `visualize`는 캐시만 봅니다. 실측(2026-11-30, 클론 39개가 있는 홈)으로 한 번 훑는 데 약 0.4초이고, 대부분은 클론마다 도는 `git config` 한 번입니다
+- 이 컴퓨터에 없는 repo는 조용히 건너뜁니다. 못 찾은 이름은 같은 실행 안에서 다시 찾지 않고 다음 실행에서 다시 찾습니다
+- 찾는 곳 밖에 클론했으면 `brain repo set example-org/api ~/code/deep/api`로 지정합니다. 그 클론의 origin이 다르면 거절합니다
+- 옛 형식(`~/...`, 절대경로, 홈 기준 상대경로)도 읽습니다. `brain repo migrate`는 바꿀 목록만 보여 주고, `--write`를 붙이면 각 클론의 origin 이름으로 바꿉니다. origin이 없거나 이 컴퓨터에 클론이 없는 노트는 그대로 둡니다. 고친 노트는 다음 Stop 훅이 커밋하고 올립니다
+- 공유 vault 노트의 본문이나 frontmatter에 홈 경로(`~/`, `/Users/<이름>/`, `/home/<이름>/`, `C:\Users\`)가 있으면 lint가 경고합니다. 다른 repo의 파일은 `example-org/api`의 `docs/a.md`처럼 repo 이름과 repo 안 경로로 씁니다. 코드 블록 안은 보지 않고, 개인 vault는 경고하지 않습니다
 
 ## 동기화 시점
 
