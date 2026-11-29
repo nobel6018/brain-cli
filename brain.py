@@ -32,6 +32,7 @@ import webbrowser
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 import yaml
 
@@ -519,11 +520,26 @@ def notify(v: Vault, recs: list[dict]) -> list[str]:
 
 
 # ---------- sync ----------
-# 시점(훅):
-#   SessionStart  sync pull   : 로컬 변경 커밋, 받기, 합치기, 올리기
+# 시점(훅)마다 정책 하나를 쓴다. 정책 표는 POLICIES.
+#   SessionStart  sync pull   : 로컬 변경 커밋, 받기, 합치기, 올리기, 미해결 충돌 안내
 #   UserPromptSubmit sync fresh: 마지막 확인 뒤 5분이 지났고 작업 트리가 깨끗할 때만 fast-forward로 받기
-#   Stop          sync push   : 바뀐 게 있으면 목차 갱신, 커밋, 합치기, 올리기. 없으면 네트워크 안 씀
-#   brain 명령(visualize 등) 직전: fresh와 같되 5분 조건 없이
+#   Stop          sync push   : pull과 같되 올릴 커밋이나 밀린 알림이 없으면 네트워크 안 씀
+#   brain 명령(visualize 등) 직전: fresh 정책에 max_age=0
+
+@dataclass(frozen=True)
+class Policy:
+    commit_local: bool  # False면 작업 트리가 더러울 때 아무것도 하지 않는다
+    network: Literal["always", "if_ahead", "if_stale"]
+    integrate: Literal["full", "ff_only"]
+    report_open_conflicts: bool
+
+
+POLICIES = {
+    "pull": Policy(commit_local=True, network="always", integrate="full", report_open_conflicts=True),
+    "push": Policy(commit_local=True, network="if_ahead", integrate="full", report_open_conflicts=False),
+    "fresh": Policy(commit_local=False, network="if_stale", integrate="ff_only", report_open_conflicts=False),
+}
+
 
 def dirty(repo: Path) -> bool:
     return bool(git(repo, "status", "--porcelain").stdout.strip())
@@ -559,50 +575,43 @@ def fetch(repo: Path, timeout=20) -> str | None:
     return None if r.returncode == 0 else first_line(r.stderr)
 
 
-def sync_fresh(v: Vault, max_age: int) -> list[str]:
+def needs_network(v: Vault, policy: Policy, max_age: float) -> bool:
+    if policy.network == "if_ahead":
+        return counts(v.path)[0] > 0 or (v.path / ".git" / "brain-notify.json").exists()
+    if policy.network == "if_stale":
+        try:
+            last = float(stamp(v.path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            last = 0
+        return time.time() - last >= max_age
+    return True
+
+
+def fast_forward(v: Vault) -> list[str]:
     repo = v.path
-    try:
-        last = float(stamp(repo).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        last = 0
-    if time.time() - last < max_age or dirty(repo) or not has_upstream(repo):
-        return []
-    err = fetch(repo, timeout=8)
-    if err:
+    if fetch(repo, timeout=8):
         return []  # 프롬프트마다 도는 훅이라 네트워크 문제는 조용히 넘기고 Stop에서 다시 시도
     ahead, behind = counts(repo)
-    if behind and not ahead:
-        before = set(n.id for n in load_notes([v]) if n.conflicts)
-        git(repo, "merge", "-q", "--ff-only", "@{u}")
-        new = [n for n in load_notes([v]) if n.conflicts and n.id not in before]
-        return [f"{v.name}: 동료가 만든 충돌 표시가 들어옴 {n.rel}" for n in new]
-    return []
+    if ahead or not behind:
+        return []
+    before = {n.id for n in load_notes([v]) if n.conflicts}
+    git(repo, "merge", "-q", "--ff-only", "@{u}")
+    return [f"{v.name}: 동료가 만든 충돌 표시가 들어옴 {n.rel}" for n in load_notes([v]) if n.conflicts and n.id not in before]
 
 
-def sync_full(v: Vault, network_only_if_ahead: bool) -> list[str]:
-    repo, problems = v.path, []
-    if dirty(repo):
-        try:
-            write_indexes([v])
-        except Exception as e:  # 목차 실패가 동기화를 막지 않게
-            problems.append(f"{v.name}: INDEX.md 갱신 실패 ({e})")
-        commit_local(repo)
-    if not has_upstream(repo):
-        return problems
-    if network_only_if_ahead and counts(repo)[0] == 0 and not (repo / ".git" / "brain-notify.json").exists():
-        return problems
-    recs = []
+def merge_and_push(v: Vault) -> list[str]:
+    repo, problems, recs = v.path, [], []
     for attempt in range(3):  # 동시에 push하면 한쪽이 거절된다. 다시 받아 합치고 올린다
         err = fetch(repo)
         if err:
-            return problems + [f"{v.name}: fetch 실패 ({err})"]
+            return [f"{v.name}: fetch 실패 ({err})"]
         ahead, behind = counts(repo)
         if behind and not ahead:
             git(repo, "merge", "-q", "--ff-only", "@{u}")
         elif behind and ahead:
             found, err = rebase_onto_upstream(v)
             if err:
-                return problems + [f"{v.name}: 합치기 실패, 직접 확인 필요 ({err})"]
+                return [f"{v.name}: 합치기 실패, 직접 확인 필요 ({err})"]
             recs += found
             if write_indexes([v]):
                 commit_local(repo, f"brain: INDEX.md 다시 생성 ({socket.gethostname()})")
@@ -615,35 +624,44 @@ def sync_full(v: Vault, network_only_if_ahead: bool) -> list[str]:
             problems.append(f"{v.name}: push 실패 ({first_line(r.stderr)})")
     for rec in recs:
         problems.append(f"{v.name}: 충돌 {rec['id']} {rec['path']} (양쪽 내용을 남김, /brain 으로 정리)")
-    problems += notify(v, recs)
-    return problems
+    return problems + notify(v, recs)
+
+
+def sync_vault(v: Vault, policy: Policy, max_age: float) -> list[str]:
+    repo, problems = v.path, []
+    if dirty(repo):
+        if not policy.commit_local:
+            return []
+        try:
+            write_indexes([v])
+        except Exception as e:  # 목차 실패가 동기화를 막지 않게
+            problems.append(f"{v.name}: INDEX.md 갱신 실패 ({e})")
+        commit_local(repo)
+    if not has_upstream(repo) or not needs_network(v, policy, max_age):
+        return problems
+    if policy.integrate == "ff_only":
+        return problems + fast_forward(v)
+    return problems + merge_and_push(v)
+
+
+def sync_all(policy: Policy, max_age: float) -> list[str]:
+    out = []
+    for v in vaults():
+        try:
+            out += sync_vault(v, policy, max_age)
+        except subprocess.TimeoutExpired:
+            out.append(f"{v.name}: git 시간 초과, 네트워크 확인 필요")
+    if policy.report_open_conflicts:
+        open_ = [n for n in load_notes() if n.conflicts]
+        out += [f"미해결 충돌 {n.repo}/{n.rel} ({', '.join(n.conflicts)}). /brain 으로 합친 안을 보여 주고 확인받아 정리" for n in open_]
+    return out
 
 
 def cmd_sync(args) -> int:
     """훅에서 돌기 때문에 실패해도 세션을 막지 않는다. 문제와 충돌만 한 줄씩 출력한다."""
-    out = []
-    for v in vaults():
-        try:
-            if args.direction == "fresh":
-                out += sync_fresh(v, FRESH_SECONDS)
-            else:
-                out += sync_full(v, network_only_if_ahead=args.direction == "push")
-        except subprocess.TimeoutExpired:
-            out.append(f"{v.name}: git 시간 초과, 네트워크 확인 필요")
-    if args.direction == "pull":
-        open_ = [n for n in load_notes() if n.conflicts]
-        out += [f"미해결 충돌 {n.repo}/{n.rel} ({', '.join(n.conflicts)}). /brain 으로 합친 안을 보여 주고 확인받아 정리" for n in open_]
-    for line in out:
+    for line in sync_all(POLICIES[args.direction], FRESH_SECONDS):
         print(f"[brain] {line}")
     return 0
-
-
-def fresh_before_command() -> None:
-    for v in vaults():
-        try:
-            sync_fresh(v, 0)
-        except subprocess.TimeoutExpired:
-            pass
 
 
 # ---------- search (초성) ----------
@@ -836,7 +854,7 @@ def graph_data(vs: list[Vault]) -> dict:
 
 
 def cmd_visualize(args) -> int:
-    fresh_before_command()
+    sync_all(POLICIES["fresh"], max_age=0)
     vs = vaults(args.vault)
     if not vs:
         print("보여 줄 vault가 없습니다 (brain vault list)")
@@ -968,7 +986,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="brain")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("sync")
-    s.add_argument("direction", choices=["pull", "push", "fresh"])
+    s.add_argument("direction", choices=list(POLICIES))
     s.set_defaults(func=cmd_sync)
     s = sub.add_parser("vault", help="vault 목록과 추가")
     s.add_argument("action", choices=["list", "add"])
