@@ -64,7 +64,7 @@ const DATA = /*DATA*/null;
 const TYPE_COLOR = { Project:"#7fb2ff", Decision:"#ffc36b", Concept:"#8be3c9", Person:"#f59ac4", Org:"#c4a2ff",
   Source:"#9fb0c8", Journal:"#e8e3a1", "기타":"#8a90ad" };
 const CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
-const teamVaults = new Set(DATA.vaults.filter(v => v.team).map(v => v.name));
+const sharedVaults = new Set(DATA.vaults.filter(v => v.shared).map(v => v.name));
 const byId = new Map(DATA.nodes.map(n => [n.id, n]));
 const norm = s => String(s).normalize("NFC").trim().toLowerCase();
 const resolve = (key, vault) => DATA.resolve[vault + "\x1f" + norm(key)] || DATA.resolve[norm(key)];
@@ -115,7 +115,7 @@ const graph = ForceGraph()(document.getElementById("graph"))
     ctx.globalAlpha = dim ? 0.12 : n.status === "superseded" ? 0.35 : 1;
     ctx.fillStyle = TYPE_COLOR[n.type] || TYPE_COLOR["기타"];
     ctx.beginPath();
-    if (teamVaults.has(n.vault)) { ctx.moveTo(n.x, n.y - r * 1.2); ctx.lineTo(n.x + r * 1.2, n.y); ctx.lineTo(n.x, n.y + r * 1.2); ctx.lineTo(n.x - r * 1.2, n.y); ctx.closePath(); }
+    if (sharedVaults.has(n.vault)) { ctx.moveTo(n.x, n.y - r * 1.2); ctx.lineTo(n.x + r * 1.2, n.y); ctx.lineTo(n.x, n.y + r * 1.2); ctx.lineTo(n.x - r * 1.2, n.y); ctx.closePath(); }
     else ctx.arc(n.x, n.y, r, 0, 2 * Math.PI);
     ctx.fill();
     const ring = n.conflict ? "#ff5f6d" : n.stale ? "#f0a24a" : n.id === selected ? "#ffffff" : null;
@@ -154,7 +154,7 @@ function open(id, focus) {
   selected = id; location.hash = "select=" + encodeURIComponent(id);
   document.getElementById("p-title").textContent = n.title;
   document.getElementById("p-sub").textContent = n.vault + " / " + n.rel;
-  const chips = [n.type, n.vault + (teamVaults.has(n.vault) ? " (팀)" : "")].map(t => '<span class="chip">' + esc(t) + "</span>");
+  const chips = [n.type, n.vault + (sharedVaults.has(n.vault) ? " (팀)" : "")].map(t => '<span class="chip">' + esc(t) + "</span>");
   if (n.status === "superseded") chips.push('<span class="chip warn">번복됨</span>');
   if (n.conflict) chips.push('<span class="chip err">충돌 미해결</span>');
   if (n.stale) chips.push('<span class="chip warn">' + esc(n.stale) + "</span>");
@@ -182,7 +182,7 @@ document.getElementById("q").addEventListener("keydown", e => {
 
 const types = [...new Set(DATA.nodes.map(n => n.type))];
 document.getElementById("legend").innerHTML = types.map(t => '<div class="row"><span class="dot" style="background:' + (TYPE_COLOR[t] || TYPE_COLOR["기타"]) + '"></span>' + esc(t) + "</div>").join("")
-  + (teamVaults.size ? '<div class="row"><span class="sq"></span>팀 vault</div>' : "")
+  + (sharedVaults.size ? '<div class="row"><span class="sq"></span>팀 vault</div>' : "")
   + '<div class="row"><span class="ring" style="border-color:#ff5f6d"></span>충돌 미해결</div>'
   + '<div class="row"><span class="ring" style="border-color:#f0a24a"></span>원본이 바뀐 요약</div>';
 document.getElementById("meta").textContent = DATA.vaults.map(v => v.title).join(", ") + " | 노트 " + DATA.nodes.length + "개 | " + DATA.built;

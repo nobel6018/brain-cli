@@ -58,7 +58,7 @@ class Team:
         git(root, "clone", "-q", str(self.origin), str(seed))
         (seed / ".brain").mkdir()
         (seed / ".brain" / "config.json").write_text(json.dumps(
-            {"name": "team", "title": "팀", "scope": "시험", "team": True, "email_domain": "example.com",
+            {"name": "team", "title": "팀", "scope": "시험", "shared": True, "email_domain": "example.com",
              "members": {}, "teams": {"webhook": ""}}), encoding="utf-8")
         for rel, text in ((NOTE, CACHE_NOTE), ("concepts/redis.md", REDIS_NOTE)):
             (seed / rel).parent.mkdir(parents=True, exist_ok=True)

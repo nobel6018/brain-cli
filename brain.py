@@ -93,8 +93,8 @@ class Vault:
     cfg: dict = field(default_factory=dict)
 
     @property
-    def team(self) -> bool:
-        return bool(self.cfg.get("team"))
+    def shared(self) -> bool:
+        return bool(self.cfg.get("shared"))
 
 
 def read_registry() -> list[dict]:
@@ -123,7 +123,7 @@ def vaults(only: str | None = None) -> list[Vault]:
 
 
 def vault_template(name: str) -> dict:
-    return {"name": name, "title": name, "scope": "이 vault에 담을 것을 한 줄로", "team": False,
+    return {"name": name, "title": name, "scope": "이 vault에 담을 것을 한 줄로", "shared": False,
             "email_domain": "", "members": {}, "teams": {"webhook": ""}}
 
 
@@ -144,8 +144,8 @@ def cmd_vault(args) -> int:
             path = expand(it["path"])
             cfg = vault_cfg(path) if path.exists() else {}
             state = "" if (path / ".git").exists() else " (clone 안 됨)"
-            team = " [팀]" if cfg.get("team") else ""
-            print(f"{it['name']}{team}\t{it['path']}{state}\t{cfg.get('scope', '')}")
+            shared = " [공유]" if cfg.get("shared") else ""
+            print(f"{it['name']}{shared}\t{it['path']}{state}\t{cfg.get('scope', '')}")
         return 0
     path = expand(args.path) if args.path else HOME / "brain" / args.name
     if not (path / ".git").exists():
@@ -502,7 +502,7 @@ def notify(v: Vault, recs: list[dict], pushed: bool) -> list[str]:
     pending_p = notice_queue(v.path)
     pending = json.loads(pending_p.read_text(encoding="utf-8")) if pending_p.exists() else []
     queue = pending + recs
-    if not queue or not v.team:
+    if not queue or not v.shared:
         return []
     if not pushed:  # 충돌 표시가 원격에 없으면 동료가 열어 볼 노트가 없다
         pending_p.write_text(json.dumps(queue, ensure_ascii=False), encoding="utf-8")
@@ -842,7 +842,7 @@ def format_warnings(n: Note) -> list[str]:
 
 def cmd_lint(args) -> int:
     vs = vaults()
-    team = {v.name for v in vs if v.team}
+    shared = {v.name for v in vs if v.shared}
     notes = load_notes(vs)
     links = Links(notes)
     errors, warns = [], []
@@ -861,7 +861,7 @@ def cmd_lint(args) -> int:
             t = links.resolve(key, n.repo)
             if not t:
                 warns.append(f"{where}: 깨진 링크 [[{key}]]")
-            elif t.repo != n.repo and n.repo in team:
+            elif t.repo != n.repo and n.repo in shared:
                 errors.append(f"{where}: 팀 vault에서 다른 vault로 링크 [[{key}]] -> {t.repo} (동료에게는 깨진 링크이고 제목이 드러남)")
         if n.type == "Decision":
             if not n.fm.get("date"):
@@ -953,7 +953,7 @@ def graph_data(vs: list[Vault]) -> dict:
                       "fm": json.loads(json.dumps(n.fm, ensure_ascii=False, default=str))})
     uniq = {(e["source"], e["target"], e["kind"]): e for e in edges}
     return {"nodes": nodes, "links": list(uniq.values()), "resolve": resolve,
-            "vaults": [{"name": v.name, "title": v.cfg.get("title") or v.name, "team": v.team} for v in vs],
+            "vaults": [{"name": v.name, "title": v.cfg.get("title") or v.name, "shared": v.shared} for v in vs],
             "built": datetime.now().strftime("%Y-%m-%d %H:%M")}
 
 
@@ -989,7 +989,7 @@ def ensure_vaults(log):
         r = run(["git", "clone", it["remote"], str(path)], timeout=300)
         log(f"vault {it['name']}: " + ("clone 완료" if r.returncode == 0 else f"clone 실패 {first_line(r.stderr)}"))
     for v in vaults():
-        if v.team:
+        if v.shared:
             email = git(v.path, "config", "user.email").stdout.strip()
             if not person(v, email) or not person(v, email)["upn"]:
                 log(f"vault {v.name}: git user.email({email})로는 Teams 멘션이 안 됩니다. "

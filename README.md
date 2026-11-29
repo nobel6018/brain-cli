@@ -43,7 +43,7 @@ uv run --script ~/brain-cli/brain.py setup
   "name": "work",
   "title": "회사",
   "scope": "회사 제품, 고객사, 회사 결정",
-  "team": true,
+  "shared": true,
   "email_domain": "example.com",
   "members": {"me@personal.example": {"upn": "me@example.com", "name": "홍길동"}},
   "teams": {"webhook": ""}
@@ -51,7 +51,7 @@ uv run --script ~/brain-cli/brain.py setup
 ```
 
 - `scope`: 기록할 때 Claude가 어느 vault에 넣을지 고르는 기준
-- `team`: 여럿이 쓰는 vault. 충돌 알림을 보내고, 다른 vault 노트로 링크하면 lint 오류(동료에게는 깨진 링크이고 제목이 드러남)
+- `shared`: 여럿이 같이 쓰는 vault(회사 팀, 가족 등). 충돌 알림을 보내고, 다른 vault 노트로 링크하면 lint 오류(동료에게는 깨진 링크이고 제목이 드러남)
 - `members`, `email_domain`: git 이메일을 Teams 계정(UPN)으로 바꾸는 표
 - `teams.webhook`: Teams Workflows의 "웹훅 요청을 받으면 채널에 게시" 흐름 URL. vault마다 다른 채널로 보낼 수 있음
 
