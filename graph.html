@@ -835,6 +835,9 @@ const HOME = { target: new V3(), radius: 200 };
 const vel = { theta: 0, phi: 0 };
 const off = { x: 0, y: 0, tx: 0, ty: 0 };
 let fly = null, lastInput = performance.now(), touched = false, driftK = 0, driftT = 0, dragging = false;
+// WASD와 방향키: 누르는 동안 궤도 중심을 화면 평면에서 옮긴다. 속도는 거리(cam.radius)에 비례
+const held = new Map(), pan = { x: 0, y: 0 }, panRight = new V3(), panUp = new V3();
+let panFast = false;
 const IDLE_MS = 12000, DRIFT_SPEED = Math.PI * 2 / 540;
 function placeCamera() {
   const s = Math.sin(cam.phi);
@@ -890,7 +893,18 @@ function goHome(ms) {
   HOME.target.set(...CUR().centroid); HOME.radius = homeFit();
   flyTo(HOME.target, HOME.radius, { ms: ms ?? 2000, phi: HOME_PHI() });
 }
+function stepPan(dt) {
+  let x = 0, y = 0; for (const [dx, dy] of held.values()) { x += dx; y += dy; }
+  const len = Math.hypot(x, y), speed = cam.radius * 0.35 * (panFast ? 3 : 1);
+  if (len) { x = x / len * speed; y = y / len * speed; activity(); fly = null; }
+  const k = RM ? 1 : 1 - Math.exp(-dt * (len ? 6 : 9));
+  pan.x += (x - pan.x) * k; pan.y += (y - pan.y) * k;
+  if (!len && Math.hypot(pan.x, pan.y) < cam.radius * 0.002) { pan.x = pan.y = 0; return; }
+  panRight.setFromMatrixColumn(camera.matrixWorld, 0); panUp.setFromMatrixColumn(camera.matrixWorld, 1);
+  cam.target.addScaledVector(panRight, pan.x * dt).addScaledVector(panUp, pan.y * dt);
+}
 function stepCamera(now, dt) {
+  stepPan(dt);
   if (fly) {
     const u = Math.min(1, (now - fly.t0) / fly.ms), e = fly.ease === "out" ? 1 - Math.pow(1 - u, 3) : smoother(u), f = fly.from, t = fly.to;
     if (fly.follow >= 0) t.target.copy(starVec(fly.follow));
@@ -1021,8 +1035,14 @@ function hover(x, y) {
 }
 function hideTip() { tipEl.style.display = "none"; hoverI = -1; starMat.uniforms.uHover.value = -1; canvas.classList.remove("hot"); }
 function retreat() { if (selected >= 0) closePanel(); goHome(); }
+const PAN_KEYS = { KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] };
+addEventListener("keyup", e => { held.delete(e.code); panFast = e.shiftKey; });
+addEventListener("blur", () => held.clear());
 addEventListener("keydown", e => {
   activity();
+  panFast = e.shiftKey;
+  const typing = e.target.closest?.("input, textarea, select, [contenteditable]");
+  if (PAN_KEYS[e.code] && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); held.set(e.code, PAN_KEYS[e.code]); fly = null; return; }
   if (e.key !== "Escape") return;
   if (selected >= 0) retreat();
   else if (q.value) { q.value = ""; runSearch(); q.blur(); }
@@ -1245,7 +1265,8 @@ function renderKey() {
   $("key").innerHTML = '<div class="types">' + TYPES.map(t => "<span>" + dotHtml(t) + esc(koOf(t)) + " <em>" + typeCount[t] + "</em></span>").join("") + "</div>"
     + "<div>별 크기는 연결 수, 밝기와 십자 광선은 최근 활동</div>"
     + "<div>" + (topic ? "성운 하나가 링크로 묶인 주제 하나. 밝은 곳은 최근에 쓴 노트가 모인 곳" : "성운 하나가 타입 하나. 밝은 곳은 최근에 쓴 노트가 모인 곳") + "</div>"
-    + "<div>빛의 줄기는 링크, 흐르는 빛은 인용된 노트에서 인용한 노트로</div>";
+    + "<div>빛의 줄기는 링크, 흐르는 빛은 인용된 노트에서 인용한 노트로</div>"
+    + "<div>끌기 돌리기, 휠 확대, WASD 이동(Shift 빠르게)</div>";
   measureChrome();
 }
 renderKey();
