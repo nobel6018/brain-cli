@@ -248,3 +248,19 @@ def test_visualize_embeds_notes_and_libraries_in_one_file(team):
     html = out.read_text(encoding="utf-8")
     assert "캐시 전략" in html and "ForceGraph" in html and "DOMPurify" in html
     assert "cdn.jsdelivr.net" not in html.split("<script>/*")[0]  # 외부 스크립트 태그가 없다
+
+
+def test_conflict_notice_waits_until_the_push_succeeds(team):
+    team.edit("A", NOTE, "Redis를 세션 저장에 쓴다", "Redis는 쓰지 않고 DynamoDB로 간다")
+    team.edit("B", NOTE, "Redis를 세션 저장에 쓴다", "Redis를 세션과 랭킹 저장에 쓴다")
+    team.brain("A", "sync", "push")
+    hook = team.origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho rejected >&2\nexit 1\n")
+    hook.chmod(0o755)
+    assert "push 실패" in team.brain("B", "sync", "push").stdout
+    assert team.cards("B") == [], "동료가 받을 수 없는 충돌은 알리지 않는다"
+    hook.unlink()
+    team.brain("B", "sync", "push")
+    assert "[!conflict]" in team.remote(NOTE)
+    [card] = team.cards("B")
+    assert mentioned(card) == {"owner@example.com", "alice@example.com", "bob@example.com"}

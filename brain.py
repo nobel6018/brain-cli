@@ -484,18 +484,23 @@ def teams_card(v: Vault, rec: dict, remote: str) -> dict:
     return {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]}
 
 
-def notify(v: Vault, recs: list[dict]) -> list[str]:
-    """push가 끝난 뒤 부른다. 실패한 알림은 .git/brain-notify.json 에 남겨 다음 동기화 때 다시 보낸다."""
-    pending_p = v.path / ".git" / "brain-notify.json"
+def notice_queue(repo: Path) -> Path:
+    return repo / ".git" / "brain-notify.json"
+
+
+def notify(v: Vault, recs: list[dict], pushed: bool) -> list[str]:
+    """못 보낸 알림은 .git/brain-notify.json 에 남겨 다음 동기화 때 다시 보낸다."""
+    pending_p = notice_queue(v.path)
     pending = json.loads(pending_p.read_text(encoding="utf-8")) if pending_p.exists() else []
     queue = pending + recs
-    if not queue:
+    if not queue or not v.team:
+        return []
+    if not pushed:  # 충돌 표시가 원격에 없으면 동료가 열어 볼 노트가 없다
+        pending_p.write_text(json.dumps(queue, ensure_ascii=False), encoding="utf-8")
         return []
     hook = (v.cfg.get("teams") or {}).get("webhook") or ""
     dry = os.environ.get("BRAIN_NOTIFY_DRYRUN")
     problems, left = [], []
-    if not v.team:
-        return []
     if not hook and not dry:
         pending_p.unlink(missing_ok=True)
         return [f"{v.name}: Teams 웹훅이 없어 충돌 알림 {len(queue)}건 생략 (.brain/config.json teams.webhook)"]
@@ -577,7 +582,7 @@ def fetch(repo: Path, timeout=20) -> str | None:
 
 def needs_network(v: Vault, policy: Policy, max_age: float) -> bool:
     if policy.network == "if_ahead":
-        return counts(v.path)[0] > 0 or (v.path / ".git" / "brain-notify.json").exists()
+        return counts(v.path)[0] > 0 or notice_queue(v.path).exists()
     if policy.network == "if_stale":
         try:
             last = float(stamp(v.path).read_text(encoding="utf-8"))
@@ -600,31 +605,35 @@ def fast_forward(v: Vault) -> list[str]:
 
 
 def merge_and_push(v: Vault) -> list[str]:
-    repo, problems, recs = v.path, [], []
+    repo, problems, recs, pushed = v.path, [], [], False
     for attempt in range(3):  # 동시에 push하면 한쪽이 거절된다. 다시 받아 합치고 올린다
         err = fetch(repo)
         if err:
-            return [f"{v.name}: fetch 실패 ({err})"]
+            problems.append(f"{v.name}: fetch 실패 ({err})")
+            break
         ahead, behind = counts(repo)
         if behind and not ahead:
             git(repo, "merge", "-q", "--ff-only", "@{u}")
         elif behind and ahead:
             found, err = rebase_onto_upstream(v)
             if err:
-                return [f"{v.name}: 합치기 실패, 직접 확인 필요 ({err})"]
+                problems.append(f"{v.name}: 합치기 실패, 직접 확인 필요 ({err})")
+                break
             recs += found
             if write_indexes([v]):
                 commit_local(repo, f"brain: INDEX.md 다시 생성 ({socket.gethostname()})")
         if counts(repo)[0] == 0:
+            pushed = True
             break
         r = git(repo, "push", "-q", timeout=20)
-        if r.returncode == 0:
+        pushed = r.returncode == 0
+        if pushed:
             break
         if attempt == 2:
             problems.append(f"{v.name}: push 실패 ({first_line(r.stderr)})")
     for rec in recs:
         problems.append(f"{v.name}: 충돌 {rec['id']} {rec['path']} (양쪽 내용을 남김, /brain 으로 정리)")
-    return problems + notify(v, recs)
+    return problems + notify(v, recs, pushed)
 
 
 def sync_vault(v: Vault, policy: Policy, max_age: float) -> list[str]:
