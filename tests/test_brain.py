@@ -293,7 +293,22 @@ def test_sync_finishes_a_rebase_left_by_a_killed_run(team):
     git(b, "commit", "-qam", "bob")
     git(b, "fetch", "-q")
     assert git(b, "rebase", "origin/main", check=False).returncode != 0, "충돌로 멈춘 rebase를 만든다"
+    (b / ".git" / "brain-rebasing").write_text("99999", encoding="utf-8")  # brain이 rebase 도중 죽었을 때 남는 표시
     assert "충돌" in team.brain("B", "sync", "push").stdout
     assert git(b, "rev-parse", "HEAD").stdout == git(team.origin, "rev-parse", "main").stdout
     text = team.remote(NOTE)
     assert "DynamoDB로 간다" in text and "세션과 랭킹" in text
+
+
+def test_sync_leaves_a_rebase_the_user_started_alone(team):
+    team.edit("A", NOTE, "Redis를 세션 저장에 쓴다", "Redis는 쓰지 않고 DynamoDB로 간다")
+    team.brain("A", "sync", "push")
+    b = team.root / "B"
+    team.edit("B", NOTE, "Redis를 세션 저장에 쓴다", "Redis를 세션과 랭킹 저장에 쓴다")
+    git(b, "commit", "-qam", "bob")
+    git(b, "fetch", "-q")
+    git(b, "rebase", "origin/main", check=False)
+    out = team.brain("B", "sync", "push").stdout
+    assert "직접 진행 중인 rebase" in out
+    assert (b / ".git" / "rebase-merge").exists() or (b / ".git" / "rebase-apply").exists()
+    assert "세션과 랭킹" not in team.remote(NOTE)

@@ -412,8 +412,16 @@ def resolve_file(v: Vault, f: str, upstream: str) -> dict | None:
 
 
 def rebase_onto_upstream(v: Vault) -> tuple[list[dict], str | None]:
-    found = []
     upstream = git(v.path, "rev-parse", "@{u}").stdout.strip()  # rebase 중에는 HEAD가 브랜치를 떠나 @{u}가 안 풀린다
+    rebase_mark(v.path).write_text(str(os.getpid()), encoding="utf-8")
+    try:
+        return rebase_steps(v, upstream)
+    finally:
+        rebase_mark(v.path).unlink(missing_ok=True)
+
+
+def rebase_steps(v: Vault, upstream: str) -> tuple[list[dict], str | None]:
+    found = []
     r = git(v.path, "rebase", "-q", upstream)
     for _ in range(50):
         if r.returncode == 0:
@@ -541,8 +549,8 @@ class Policy:
 
 
 POLICIES = {
-    "pull": Policy(commit_local=True, network="always", integrate="full", report_open_conflicts=True, lock_wait=20),
-    "push": Policy(commit_local=True, network="if_ahead", integrate="full", report_open_conflicts=False, lock_wait=20),
+    "pull": Policy(commit_local=True, network="always", integrate="full", report_open_conflicts=True, lock_wait=10),
+    "push": Policy(commit_local=True, network="if_ahead", integrate="full", report_open_conflicts=False, lock_wait=10),
     "fresh": Policy(commit_local=False, network="if_stale", integrate="ff_only", report_open_conflicts=False, lock_wait=0),
 }
 LOCK_STALE_SECONDS = 120
@@ -639,6 +647,11 @@ def rebasing(repo: Path) -> bool:
     return (repo / ".git" / "rebase-merge").exists() or (repo / ".git" / "rebase-apply").exists()
 
 
+def rebase_mark(repo: Path) -> Path:
+    """이 도구가 시작한 rebase라는 표시. 사람이 직접 하던 rebase와 구분한다."""
+    return repo / ".git" / "brain-rebasing"
+
+
 def needs_network(v: Vault, policy: Policy, max_age: float) -> bool:
     if policy.network == "if_ahead":
         return counts(v.path)[0] > 0 or notice_queue(v.path).exists()
@@ -700,8 +713,11 @@ def sync_vault(v: Vault, policy: Policy, max_age: float) -> list[str]:
     if not take_lock(repo, policy.lock_wait):
         return [f"{v.name}: 다른 동기화가 진행 중이라 건너뜀, 다음 동기화 때 올림"] if policy.lock_wait else []
     try:
-        if rebasing(repo):  # 이 도구는 rebase를 멈춘 채 두지 않으니 남은 흔적은 죽은 실행의 것이다
-            git(repo, "rebase", "--abort")
+        if rebasing(repo):
+            if not rebase_mark(repo).exists():
+                return [f"{v.name}: 직접 진행 중인 rebase가 있어 건너뜀, 끝낸 뒤 다음 동기화 때 올림"]
+            git(repo, "rebase", "--abort")  # 표시가 남았으면 이 도구의 실행이 rebase 도중 죽은 것
+            rebase_mark(repo).unlink(missing_ok=True)
         if dirty(repo):
             if not policy.commit_local:
                 return []
