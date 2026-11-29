@@ -1,6 +1,6 @@
 ---
 name: brain
-description: 여러 vault(개인, 회사, 가족 등)로 나뉜 마크다운 지식 저장소를 찾고 기록한다. "브레인에서 찾아줘", "예전에 뭐라고 결정했지", "이거 브레인에 남겨줘", "결정 기록해줘", repo 문서를 브레인에 연결해 달라는 요청, 브레인 그래프를 보여 달라는 요청에 쓴다. 프로젝트 맥락이 필요한 작업을 시작할 때 먼저 찾아보는 데도 쓴다. 인자: ask, capture, ingest, resolve, lint, visualize.
+description: 여러 vault(개인, 회사, 가족 등)로 나뉜 마크다운 지식 저장소를 찾고 기록한다. "브레인에서 찾아줘", "예전에 뭐라고 결정했지", "이거 브레인에 남겨줘", "결정 기록해줘", repo 문서를 브레인에 연결해 달라는 요청, 브레인 그래프를 보여 달라는 요청, 훅이 알린 브레인 후보 확인(/brain review)에 쓴다. 프로젝트 맥락이 필요한 작업을 시작할 때 먼저 찾아보는 데도 쓴다. 인자: ask, capture, ingest, review, resolve, lint, visualize.
 ---
 
 # brain
@@ -36,6 +36,28 @@ CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (�
 1. 대상 repo의 `docs/`와 README를 읽는다
 2. 문서마다 `sources/<repo>--<문서>.md` Source 노트: `origin: repo`, `repo`(홈 기준 경로), `path`, `commit`(`git rev-parse --short HEAD`), 요약 3~5줄. 원본을 복사하지 않는다
 3. 문서에서 나온 Project, Concept, Decision 후보는 capture 절차로 확인받는다
+
+## review: 후보 확인
+
+훅이 `[brain] 브레인 후보 N개 대기 (개발 n, 대화 n). /brain review`를 띄웠거나 사용자가 /brain review를 부르면 이 절차를 따른다. 후보는 원격 기본 브랜치에 머지된 docs 변경(개발)과 30분 동안 조용해진 대화(대화)에서 자동으로 만든 초안이다. 확인받기 전에는 아무것도 쓰지 않는다.
+
+1. `brain review`로 대기 후보 JSON을 받는다. `errors`가 있으면 한 줄로 알린다
+2. 같은 대상이 vault에 있는지 INDEX.md와 rg로 확인해 행마다 "새로" 또는 "고침: <노트>"를 붙인다
+3. vault별 표로 보여 준다
+
+   | 종류 | 제목 | vault | description | 출처 | 새로/고침 |
+   |---|---|---|---|---|---|
+
+   종류는 `label`(갱신, 옮김, 삭제, 새 문서, 결정, 사실). 출처는 개발 후보면 `repo`의 `path`와 `prs`, 대화 후보면 `started`와 `first` 앞부분. `before`가 있으면 그 행 아래에 "바뀌기 전: <before>" 한 줄을 붙인다. vault가 `?`이면 scope로 제안하고 묻는다. 대화 후보의 근거가 더 필요하면 `transcript`에서 `quote`를 rg로 찾아 앞뒤를 읽는다
+4. 확인받은 것만 쓴다
+   - 갱신: `git -C <repo> show <ref>:<path>`로 원격 문서를 읽고 Source 노트(`note`)의 요약과 `commit`(후보의 `commit`)을 고친다
+   - 옮김: `path`를 `new_path`로 바꾸고 같은 방법으로 요약과 commit을 고친다. 삭제: 노트를 지울지 묻는다
+   - 새 문서: ingest 절차로 Source 노트를 만든다
+   - 결정, 사실: capture 절차와 노트 형식대로 쓴다
+5. 쓴 후보는 `brain review --done <id...>`, 거절한 후보는 `brain review --reject <id...>`. 거절한 후보는 다시 뜨지 않는다. 답을 받지 못한 후보는 그대로 둔다
+6. `brain lint`로 오류 0을 확인한다
+
+후보 제안을 끄려면 `brain review --disable`, 다시 켜려면 `--enable`.
 
 ## resolve: 충돌 정리
 
