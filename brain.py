@@ -51,6 +51,7 @@ JOURNAL_IN_INDEX = 10
 INDEX_TOKEN_LIMIT = 8000  # 넘으면 2단 목차로 나눌 때
 BODY_CHAR_LIMIT = 1500  # 약 1k 토큰
 DESC_CHAR_LIMIT = 80
+DESC_OVERLAP_LIMIT = 0.5  # 실제 노트 10개에서 중복은 0.51 이상, 중복 아님은 0.27 이하였다
 CONFLICT_RE = re.compile(r"^> \[!conflict\] (c-[0-9a-z-]+)", re.M)
 
 
@@ -807,6 +808,11 @@ def estimate_tokens(text: str) -> int:
     return int(hangul * 0.7 + (len(text) - hangul) / 4)
 
 
+def bigrams(s: str) -> set[str]:
+    s = re.sub(r"[^0-9a-z가-힣]", "", unicodedata.normalize("NFC", s).lower())
+    return {s[i:i + 2] for i in range(len(s) - 1)}
+
+
 def format_warnings(n: Note) -> list[str]:
     """토큰을 아끼는 노트 형식 점검. 경고만 한다."""
     out = []
@@ -816,6 +822,13 @@ def format_warnings(n: Note) -> list[str]:
             out.append("description 필요 (목차 한 줄이 답이 되게 결론을 씀)")
         elif len(desc) > DESC_CHAR_LIMIT:
             out.append(f"description {len(desc)}자, {DESC_CHAR_LIMIT}자 이내로")
+        if desc:
+            first = next((ln.strip() for ln in n.body.splitlines() if ln.strip() and not ln.strip().startswith("#")), "")
+            a, d = bigrams(re.sub(r"^[-*]\s+", "", first)), bigrams(desc)
+            if len(a) >= 4 and len(d) >= 4:
+                overlap = max(len(a & d) / len(a), len(a & d) / len(d))
+                if overlap >= DESC_OVERLAP_LIMIT:
+                    out.append(f"본문 첫 줄이 description을 되풀이함 (겹침 {overlap:.2f}), description에 없는 내용부터 쓰기")
     body = n.body.strip()
     if len(body) > BODY_CHAR_LIMIT:
         out.append(f"본문 {len(body)}자, {BODY_CHAR_LIMIT}자를 넘으면 주제별로 나누기")

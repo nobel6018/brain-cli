@@ -55,18 +55,20 @@ CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (�
 
 - 한 노트에 한 주제. 바뀌는 속도가 다른 사실(프로젝트 현황과 결정)은 나눈다
 - `description`은 결론을 80자 이내로. 목차만 읽고 답할 수 있게
+- 본문은 description에 없는 내용부터 쓴다. 첫 줄이 description을 되풀이하면 lint가 경고한다
 - repo에서 알 수 있는 것(코드 구조, 설정 값)은 복사하지 않고 파일 경로만 적는다
 - 한 줄에 사실 하나, 불릿. 볼드, 장식, 반복 없음. 날짜는 절대 날짜
 - 영어 이름, 약어, 옛 이름은 `aliases`에 (grep이 찾게)
-- 본문에 H1을 쓰지 않는다(title과 중복). 아래 절 이름을 그대로 쓴다
+- 본문에 H1을 쓰지 않는다(title과 중복)
+- 고정 절은 Decision과 Project에만 쓴다. 나머지는 불릿 3~7줄이고, 600자를 넘을 때만 절로 나눈다
 
 | type | 폴더 | 본문 절 |
 |---|---|---|
-| Decision | decisions/ (파일 이름 앞에 날짜) | 결정, 이유(3개 이하), 버린 안, 다시 볼 조건. frontmatter에 date, status(active, superseded), superseded_by |
-| Project | projects/ | 목표, 현재 상태(날짜), 위치(repo 경로, URL), 결정(링크), 다음 할 일 |
-| Concept | concepts/ | 정의(한 줄), 쓰는 법, 함정. 일반 지식은 쓰지 않는다 |
-| Person, Org | people/, orgs/ | 역할, 연락 경로, 관련 프로젝트 |
-| Source | sources/ | frontmatter 포인터, 요약 3~5줄 |
+| Decision | decisions/ (파일 이름 앞에 날짜) | 절: 결정(description에 없는 구체 내용), 이유(3개 이하), 버린 안, 다시 볼 조건. frontmatter에 date, status(active, superseded), superseded_by |
+| Project | projects/ | 절: 목표, 현재 상태(날짜), 위치(repo 경로, URL), 결정(링크), 다음 할 일 |
+| Concept | concepts/ | 불릿: 쓰는 법, 함정. 일반 지식은 쓰지 않는다 |
+| Person, Org | people/, orgs/ | 불릿: 역할, 연락 경로, 관련 프로젝트 |
+| Source | sources/ | frontmatter 포인터, 요약 불릿 3~5줄 |
 | Journal | journal/ | 한 일 불릿. 남길 사실은 다른 노트로 옮긴다 |
 
 ```markdown

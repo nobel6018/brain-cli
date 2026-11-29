@@ -312,3 +312,22 @@ def test_sync_leaves_a_rebase_the_user_started_alone(team):
     assert "직접 진행 중인 rebase" in out
     assert (b / ".git" / "rebase-merge").exists() or (b / ".git" / "rebase-apply").exists()
     assert "세션과 랭킹" not in team.remote(NOTE)
+
+
+def _lint_lines(team, slug) -> list[str]:
+    return [line for line in team.brain("A", "lint").stdout.splitlines() if slug in line]
+
+
+def test_lint_warns_when_first_body_line_repeats_description(team):
+    team.write("A", "concepts/e5.md", "---\ntitle: e5\ntype: Concept\ndescription: 다국어 임베딩 모델(1024차원)\n---\n\n- 다국어 임베딩 모델, 1024차원\n")
+    assert any("본문 첫 줄이 description을 되풀이함" in line for line in _lint_lines(team, "e5"))
+
+
+def test_lint_is_quiet_when_first_body_line_adds_new_content(team):
+    team.write("A", "concepts/e5.md", "---\ntitle: e5\ntype: Concept\ndescription: 다국어 임베딩 모델(1024차원)\n---\n\n- 질의에 query: 접두어를 붙인다\n")
+    assert not any("되풀이" in line for line in _lint_lines(team, "e5"))
+
+
+def test_lint_checks_the_line_under_a_heading_in_a_decision(team):
+    team.write("A", "decisions/2026-11-30-e5.md", "---\ntitle: e5 채택\ntype: Decision\nstatus: active\ndate: 2026-11-30\ndescription: 다국어 임베딩 모델(1024차원)을 쓴다\n---\n\n## 결정\n다국어 임베딩 모델(1024차원)을 쓴다.\n")
+    assert any("본문 첫 줄이 description을 되풀이함" in line for line in _lint_lines(team, "2026-11-30-e5"))
