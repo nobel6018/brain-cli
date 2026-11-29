@@ -264,3 +264,36 @@ def test_conflict_notice_waits_until_the_push_succeeds(team):
     assert "[!conflict]" in team.remote(NOTE)
     [card] = team.cards("B")
     assert mentioned(card) == {"owner@example.com", "alice@example.com", "bob@example.com"}
+
+
+def test_two_syncs_at_once_in_one_clone_both_land(team):
+    team.edit("A", "concepts/redis.md", "인메모리 저장소.", "인메모리 저장소 (A).")
+    team.brain("A", "sync", "push")
+    team.write("B", "concepts/ttl.md", "---\ntitle: TTL\ntype: Concept\ndescription: 만료 시간\n---\n\n- 만료 시간\n")
+    team.write("B", "concepts/lru.md", "---\ntitle: LRU\ntype: Concept\ndescription: 축출 정책\n---\n\n- 축출 정책\n")
+    results = [None, None]
+
+    def sync(i):
+        results[i] = team.brain("B", "sync", "push")
+    threads = [threading.Thread(target=sync, args=(i,)) for i in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert [(r.stdout, r.stderr) for r in results] == [("", ""), ("", "")]
+    assert team.remote_has("concepts/ttl.md") and team.remote_has("concepts/lru.md")
+    assert "(A)" in team.remote("concepts/redis.md")
+
+
+def test_sync_finishes_a_rebase_left_by_a_killed_run(team):
+    team.edit("A", NOTE, "Redis를 세션 저장에 쓴다", "Redis는 쓰지 않고 DynamoDB로 간다")
+    team.brain("A", "sync", "push")
+    b = team.root / "B"
+    team.edit("B", NOTE, "Redis를 세션 저장에 쓴다", "Redis를 세션과 랭킹 저장에 쓴다")
+    git(b, "commit", "-qam", "bob")
+    git(b, "fetch", "-q")
+    assert git(b, "rebase", "origin/main", check=False).returncode != 0, "충돌로 멈춘 rebase를 만든다"
+    assert "충돌" in team.brain("B", "sync", "push").stdout
+    assert git(b, "rev-parse", "HEAD").stdout == git(team.origin, "rev-parse", "main").stdout
+    text = team.remote(NOTE)
+    assert "DynamoDB로 간다" in text and "세션과 랭킹" in text

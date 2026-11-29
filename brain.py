@@ -420,7 +420,7 @@ def rebase_onto_upstream(v: Vault) -> tuple[list[dict], str | None]:
             return found, None
         files = [x for x in git(v.path, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if x]
         if not files:
-            if not (v.path / ".git" / "rebase-merge").exists() and not (v.path / ".git" / "rebase-apply").exists():
+            if not rebasing(v.path):
                 return found, first_line(r.stderr or r.stdout)
             r = git(v.path, "rebase", "--skip")  # 합치고 나니 바뀐 것이 없는 커밋
             continue
@@ -537,13 +537,15 @@ class Policy:
     network: Literal["always", "if_ahead", "if_stale"]
     integrate: Literal["full", "ff_only"]
     report_open_conflicts: bool
+    lock_wait: float  # 같은 vault를 다른 실행이 동기화 중일 때 기다릴 초. 0이면 바로 건너뛴다
 
 
 POLICIES = {
-    "pull": Policy(commit_local=True, network="always", integrate="full", report_open_conflicts=True),
-    "push": Policy(commit_local=True, network="if_ahead", integrate="full", report_open_conflicts=False),
-    "fresh": Policy(commit_local=False, network="if_stale", integrate="ff_only", report_open_conflicts=False),
+    "pull": Policy(commit_local=True, network="always", integrate="full", report_open_conflicts=True, lock_wait=20),
+    "push": Policy(commit_local=True, network="if_ahead", integrate="full", report_open_conflicts=False, lock_wait=20),
+    "fresh": Policy(commit_local=False, network="if_stale", integrate="ff_only", report_open_conflicts=False, lock_wait=0),
 }
+LOCK_STALE_SECONDS = 120
 
 
 def dirty(repo: Path) -> bool:
@@ -578,6 +580,63 @@ def fetch(repo: Path, timeout=20) -> str | None:
     r = git(repo, "fetch", "-q", timeout=timeout)
     stamp(repo).write_text(str(time.time()), encoding="utf-8")
     return None if r.returncode == 0 else first_line(r.stderr)
+
+
+def pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        return True  # Windows의 os.kill은 신호 0이어도 프로세스를 끝낸다. 시각 기준만 쓴다
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def lock_is_stale(p: Path) -> bool:
+    try:
+        text, mtime = p.read_text(encoding="utf-8"), p.stat().st_mtime
+    except OSError:
+        return False  # 그사이 풀렸다. 다시 잡아 본다
+    try:
+        pid, at = text.split()
+        return time.time() - float(at) > LOCK_STALE_SECONDS or not pid_alive(int(pid))
+    except ValueError:  # 잡은 쪽이 아직 pid를 쓰기 전
+        return time.time() - mtime > LOCK_STALE_SECONDS
+
+
+def take_lock(repo: Path, wait: float) -> bool:
+    p = repo / ".git" / "brain.lock"
+    deadline = time.time() + wait
+    while True:
+        try:
+            fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            if lock_is_stale(p):
+                p.unlink(missing_ok=True)
+            elif time.time() >= deadline:
+                return False
+            else:
+                time.sleep(0.2)
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"{os.getpid()} {time.time()}")
+        return True
+
+
+def release_lock(repo: Path) -> None:
+    p = repo / ".git" / "brain.lock"
+    try:
+        mine = p.read_text(encoding="utf-8").split()[:1] == [str(os.getpid())]
+    except OSError:
+        return
+    if mine:  # 오래 걸려 낡은 잠금으로 치워졌다면 지금 주인은 다른 실행이다
+        p.unlink(missing_ok=True)
+
+
+def rebasing(repo: Path) -> bool:
+    return (repo / ".git" / "rebase-merge").exists() or (repo / ".git" / "rebase-apply").exists()
 
 
 def needs_network(v: Vault, policy: Policy, max_age: float) -> bool:
@@ -638,19 +697,26 @@ def merge_and_push(v: Vault) -> list[str]:
 
 def sync_vault(v: Vault, policy: Policy, max_age: float) -> list[str]:
     repo, problems = v.path, []
-    if dirty(repo):
-        if not policy.commit_local:
-            return []
-        try:
-            write_indexes([v])
-        except Exception as e:  # 목차 실패가 동기화를 막지 않게
-            problems.append(f"{v.name}: INDEX.md 갱신 실패 ({e})")
-        commit_local(repo)
-    if not has_upstream(repo) or not needs_network(v, policy, max_age):
-        return problems
-    if policy.integrate == "ff_only":
-        return problems + fast_forward(v)
-    return problems + merge_and_push(v)
+    if not take_lock(repo, policy.lock_wait):
+        return [f"{v.name}: 다른 동기화가 진행 중이라 건너뜀, 다음 동기화 때 올림"] if policy.lock_wait else []
+    try:
+        if rebasing(repo):  # 이 도구는 rebase를 멈춘 채 두지 않으니 남은 흔적은 죽은 실행의 것이다
+            git(repo, "rebase", "--abort")
+        if dirty(repo):
+            if not policy.commit_local:
+                return []
+            try:
+                write_indexes([v])
+            except Exception as e:  # 목차 실패가 동기화를 막지 않게
+                problems.append(f"{v.name}: INDEX.md 갱신 실패 ({e})")
+            commit_local(repo)
+        if not has_upstream(repo) or not needs_network(v, policy, max_age):
+            return problems
+        if policy.integrate == "ff_only":
+            return problems + fast_forward(v)
+        return problems + merge_and_push(v)
+    finally:
+        release_lock(repo)
 
 
 def sync_all(policy: Policy, max_age: float) -> list[str]:
