@@ -11,7 +11,7 @@ vault 자체 설정(담는 범위, 팀 여부, Teams 웹훅, 구성원)은 각 v
 검색 엔진은 두지 않는다. Claude가 INDEX.md를 먼저 읽고 grep으로 찾는다.
 2026-11-24 실측: 노트 58개, 질의 10개에서 grep 10/10, 벡터 검색(e5-large) 6/8.
 
-명령: setup, vault, sync, index, search(초성), lint, conflicts, visualize, review. 사용법은 README.md 참고.
+명령: setup, vault, sync, index, search(초성), lint, conflicts, visualize, review, repo. 사용법은 README.md 참고.
 """
 from __future__ import annotations
 
@@ -184,6 +184,7 @@ class Note:
     title: str
     fm_error: str | None = None
     links: list = field(default_factory=list)
+    fm_text: str = ""
 
     @property
     def id(self) -> str:
@@ -235,10 +236,10 @@ def load_notes(vs: list[Vault] | None = None) -> list[Note]:
             rel = "/".join(parts)
             if rel in NOT_NOTES:
                 continue
-            _, fm, body, err = split_fm(p.read_text(encoding="utf-8"))
+            raw, fm, body, err = split_fm(p.read_text(encoding="utf-8"))
             h1 = H1_RE.search(body)
             title = str(fm.get("title") or (h1.group(1).strip() if h1 else p.stem))
-            n = Note(v.name, p, rel, fm, body, title, err)
+            n = Note(v.name, p, rel, fm, body, title, err, fm_text=raw or "")
             clean = INLINE_CODE_RE.sub("", FENCE_RE.sub("", body))
             n.links = [norm(t.split("|")[0].split("#")[0]) for t in LINK_RE.findall(clean)]
             notes.append(n)
@@ -788,15 +789,179 @@ def cmd_search(args) -> int:
     return 0
 
 
+# ---------- repo: 원격 이름(owner/name)으로 가리키기 ----------
+# Source 노트의 repo 값은 모든 클론이 같이 쓰는 원격 이름이다. 이 컴퓨터의 클론 위치는 repos.json 캐시에 두고,
+# 없거나 틀리면 찾는다. 찾기는 lint, review --scan, repo 명령만 한다. 훅(sync)은 캐시도 읽지 않는다.
+
+REPOS = REGISTRY.parent / "repos.json"  # {owner/name 소문자: 이 컴퓨터의 클론 경로}
+SLUG_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
+HOME_PATH_RE = re.compile(r"(?:(?<![\w.~/-])~/|(?<![\w.])/(?:Users|home)/[^/\s]+/|\b[A-Za-z]:\\[Uu]sers\\)[\w.~/\\-]*", re.A)
+
+
+def url_slug(url: str) -> str | None:
+    """원격 주소(https, ssh://, git@host:owner/name, .git 유무)를 owner/name으로."""
+    u = re.sub(r"\.git$", "", url.strip().rstrip("/"))
+    if "://" not in u and ":" in u and not re.match(r"^[A-Za-z]:[\\/]", u):
+        u = u.split(":", 1)[1]  # scp 형식. Windows 드라이브 경로는 제외
+    parts = [p for p in re.split(r"[/\\]", u) if p]
+    return "/".join(parts[-2:]) if len(parts) >= 2 else None
+
+
+def origin_slug(d: Path) -> str | None:
+    # remote get-url은 insteadOf를 펼친다. 노트에 남길 이름은 설정에 적힌 주소에서 읽는다
+    r = git(d, "config", "--get", "remote.origin.url")
+    return url_slug(r.stdout) if r.returncode == 0 else None
+
+
+def is_clone(d: Path) -> bool:
+    try:
+        return (d / ".git").exists()
+    except OSError:
+        return False
+
+
+def legacy_path(value: str) -> Path | None:
+    """옛 형식(~/..., 절대경로, 홈 기준 상대경로)이면 그 경로. owner/name과 모양이 같은 홈 기준 경로는 그 클론이 있을 때만 옛 형식."""
+    if value.startswith("~") or Path(value).is_absolute():
+        return expand(value)
+    if not SLUG_RE.match(value) or is_clone(HOME / value):
+        return HOME / value
+    return None
+
+
+def subdirs(p: Path) -> list[Path]:
+    try:
+        return [c for c in p.iterdir() if c.is_dir() and not c.name.startswith(".") and c.name != "Library"]
+    except OSError:
+        return []
+
+
+class Repos:
+    """Source 노트 repo 값을 이 컴퓨터의 클론 경로로. search=False면 캐시만 보고 찾지 않는다."""
+
+    def __init__(self, search: bool):
+        self.search = search
+        self.saved = {k.lower(): v for k, v in read_json(REPOS, {}).items()}
+        self.memo: dict[str, Path | None] = {}
+        self.found: dict[str, Path] | None = None  # 이번 실행에서 한 번 훑은 결과. 못 찾은 이름은 다음 실행에서 다시 찾는다
+
+    def path(self, value) -> Path | None:
+        value = str(value).strip()
+        if value not in self.memo:
+            self.memo[value] = self._resolve(value)
+        return self.memo[value]
+
+    def _resolve(self, value: str) -> Path | None:
+        old = legacy_path(value)
+        if old is not None:
+            return old if is_clone(old) else None
+        key = value.lower()
+        cached = expand(self.saved[key]) if key in self.saved else None
+        if cached and is_clone(cached) and (origin_slug(cached) or "").lower() == key:
+            return cached
+        if not self.search:
+            return None
+        hit = self.scan().get(key)
+        if hit:
+            self.remember(key, hit)
+        return hit
+
+    def scan(self) -> dict[str, Path]:
+        """vault들의 부모 폴더, 캐시에 있는 repo들의 부모 폴더, 홈 아래 깊이 2까지의 클론을 origin 이름으로."""
+        if self.found is None:
+            top = subdirs(HOME)
+            roots = {v.path.parent for v in vaults()} | {expand(p).parent for p in self.saved.values()}
+            dirs = {*top, *(c for t in top for c in subdirs(t)), *(c for r in roots for c in subdirs(r))}
+            self.found = {}
+            for d in sorted(dirs):
+                slug = origin_slug(d) if is_clone(d) else None
+                if slug:
+                    self.found.setdefault(slug.lower(), d)
+        return self.found
+
+    def remember(self, slug: str, path: Path) -> None:
+        self.saved[slug.lower()] = short_home(path)
+        write_json(REPOS, self.saved)
+
+
+def repo_values(notes: list[Note]) -> list[tuple[Note, str]]:
+    return [(n, str(n.fm["repo"]).strip()) for n in notes if n.type == "Source" and n.fm.get("repo")]
+
+
+def migrate_rows(notes: list[Note]) -> list[tuple[Note, str, Path | None, str | None]]:
+    """옛 형식 repo 값마다 (노트, 값, 클론, 새 이름). 클론이나 origin이 없으면 새 이름은 None."""
+    rows = []
+    for n, value in repo_values(notes):
+        old = legacy_path(value)
+        if old is None:
+            continue
+        slug = origin_slug(old) if is_clone(old) else None
+        if slug and slug.lower() == value.lower():
+            continue  # 홈 기준 경로와 원격 이름이 같다. 이미 이름으로 읽힌다
+        rows.append((n, value, old if is_clone(old) else None, slug))
+    return rows
+
+
+def write_repo_value(n: Note, slug: str) -> None:
+    text = n.path.read_text(encoding="utf-8")
+    m = FM_RE.match(text)
+    fm = re.sub(r"(?m)^repo:[^\r\n]*", lambda _: f"repo: {slug}", m.group(1), count=1)
+    n.path.write_text(text[:m.start(1)] + fm + text[m.end(1):], encoding="utf-8")
+
+
+def cmd_repo(args) -> int:
+    repos = Repos(search=True)
+    if args.action == "set":
+        p = expand(args.path).resolve()
+        if not SLUG_RE.match(args.slug) or not is_clone(p):
+            print(f"brain repo set <owner/name> <클론 경로>: {args.slug} {short_home(p)}")
+            return 1
+        origin = origin_slug(p)
+        if (origin or "").lower() != args.slug.lower():
+            print(f"{short_home(p)}의 origin이 {origin or '없음'}이라 {args.slug}와 다름")
+            return 1
+        repos.remember(args.slug, p)
+        print(f"{args.slug}: {short_home(p)}")
+        return 0
+    notes = load_notes()
+    if args.action == "migrate":
+        rows = migrate_rows(notes)
+        for n, value, clone, slug in rows:
+            if slug is None:
+                print(f"{n.id}\t{value}\t그대로 ({'origin 없음' if clone else '이 컴퓨터에 클론 없음'})")
+                continue
+            print(f"{n.id}\t{value} -> {slug}")
+            if args.write:
+                write_repo_value(n, slug)
+                repos.remember(slug, clone)
+        todo = sum(slug is not None for *_, slug in rows)
+        verb = "바꿈" if args.write else "바꿀 것 (--write로 씀)"
+        print(f"{verb} {todo}개, 그대로 {len(rows) - todo}개")
+        return 0
+    values = {}
+    for _, value in repo_values(notes):
+        values.setdefault(value.lower(), value)
+    for key in repos.saved:
+        values.setdefault(key, key)
+    found = 0
+    for value in sorted(values.values(), key=str.lower):
+        p = repos.path(value)
+        found += p is not None
+        old = " (옛 형식, brain repo migrate)" if legacy_path(value) is not None else ""
+        print(f"{value}\t{short_home(p) if p else '-'}\t{'찾음' if p else '없음'}{old}")
+    print(f"repo {len(values)}개: 찾음 {found}, 없음 {len(values) - found}")
+    return 0
+
+
 # ---------- lint ----------
 
-def source_stale(n: Note) -> str | None:
+def source_stale(n: Note, repos: Repos) -> str | None:
     repo, path, commit = n.fm.get("repo"), n.fm.get("path"), n.fm.get("commit")
     if not (repo and path and commit):
         return "origin=repo 이면 repo, path, commit 필요"
-    local = repo_dir(n)
-    if not (local / ".git").exists():
-        return None  # 이 머신에 없는 repo는 건너뜀
+    local = repos.path(repo)
+    if local is None:
+        return None  # 이 컴퓨터에 없는 repo는 건너뜀
     ref = remote_ref(local) or "HEAD"  # 로컬에서 pull하지 않아도 머지된 변경을 잡는다
     r = git(local, "log", "--oneline", f"{commit}..{ref}", "--", str(path))
     if r.returncode != 0:
@@ -844,11 +1009,21 @@ def format_warnings(n: Note) -> list[str]:
     return out
 
 
+def home_path_warning(n: Note) -> str | None:
+    """공유 vault 노트의 로컬 경로. 코드 블록 안은 예시라서 보지 않는다."""
+    hits = HOME_PATH_RE.findall(n.fm_text + "\n" + FENCE_RE.sub("", n.body))
+    if not hits:
+        return None
+    more = f" 외 {len(hits) - 1}곳" if len(hits) > 1 else ""
+    return f"다른 컴퓨터에서 안 맞는 경로 {hits[0]}{more}, repo 이름과 repo 안 경로로 (owner/name 의 docs/a.md)"
+
+
 def cmd_lint(args) -> int:
     vs = vaults()
     shared = {v.name for v in vs if v.shared}
     notes = load_notes(vs)
     links = Links(notes)
+    repos = Repos(search=True)
     errors, warns = [], []
     for n in notes:
         where = n.id
@@ -873,9 +1048,11 @@ def cmd_lint(args) -> int:
             if n.fm.get("status") == "superseded" and not (n.fm.get("superseded_by") and links.resolve(n.fm["superseded_by"], n.repo)):
                 warns.append(f"{where}: superseded면 superseded_by에 새 결정 경로 필요")
         if n.type == "Source" and n.fm.get("origin") == "repo":
-            msg = source_stale(n)
+            msg = source_stale(n, repos)
             if msg:
                 warns.append(f"{where}: {msg}")
+        if n.repo in shared and (msg := home_path_warning(n)):
+            warns.append(f"{where}: {msg}")
         warns += [f"{where}: {w}" for w in format_warnings(n)]
     for v in vs:
         tokens = estimate_tokens(render_index(v, notes))
@@ -948,9 +1125,9 @@ def graph_data(vs: list[Vault]) -> dict:
     for v in names:
         for key, n in links.by_vault.get(v, {}).items():
             resolve[f"{v}\x1f{key}"] = n.id
-    nodes = []
+    nodes, repos = [], Repos(search=False)
     for n in shown:
-        stale = source_stale(n) if n.type == "Source" and n.fm.get("origin") == "repo" else None
+        stale = source_stale(n, repos) if n.type == "Source" and n.fm.get("origin") == "repo" else None
         nodes.append({"id": n.id, "vault": n.repo, "title": n.title, "type": n.type or "기타", "rel": n.rel,
                       "status": n.fm.get("status"), "conflict": bool(n.conflicts), "stale": stale,
                       "desc": n.description, "body": n.body,
@@ -1035,14 +1212,9 @@ def review_cfg() -> dict:
 
 # 신호 1. 원격 기본 브랜치에 들어간 docs 변경
 
-def repo_dir(n: Note) -> Path:
-    r = str(n.fm.get("repo"))
-    return expand(r) if r.startswith("~") or Path(r).is_absolute() else HOME / r
-
-
 def remote_ref(repo: Path) -> str | None:
     """원격 기본 브랜치 이름. 5분 안에 받은 repo는 다시 받지 않는다. 받기 실패면 있던 원격 기준으로."""
-    p = cache_root() / "repos.json"
+    p = cache_root() / "fetched.json"
     seen = read_json(p, {})
     if time.time() - seen.get(str(repo), 0) >= REPO_FETCH_SECONDS:
         try:
@@ -1119,13 +1291,14 @@ def repo_candidates(repo: Path, ref: str, notes: list[Note], since: float) -> li
 
 def scan_sources(since: float) -> list[dict]:
     by_repo: dict[Path, list[Note]] = {}
+    repos = Repos(search=True)
     for n in load_notes():
         if n.type == "Source" and n.fm.get("origin") == "repo" and n.fm.get("repo") and n.fm.get("path") and n.fm.get("commit"):
-            by_repo.setdefault(repo_dir(n), []).append(n)
+            local = repos.path(n.fm["repo"])
+            if local is not None:  # 이 컴퓨터에 없는 repo는 건너뜀
+                by_repo.setdefault(local, []).append(n)
     out = []
     for repo, notes in by_repo.items():
-        if not (repo / ".git").exists():
-            continue  # 이 컴퓨터에 없는 repo
         ref = remote_ref(repo)
         if ref:
             out += repo_candidates(repo, ref, notes, since)
@@ -1571,12 +1744,20 @@ def main() -> int:
     g.add_argument("--enable", action="store_true")
     g.add_argument("--disable", action="store_true")
     s.set_defaults(func=cmd_review)
+    s = sub.add_parser("repo", help="repo 이름(owner/name)과 이 컴퓨터의 클론: list, set <owner/name> <경로>, migrate [--write]")
+    s.add_argument("action", choices=["list", "set", "migrate"])
+    s.add_argument("slug", nargs="?")
+    s.add_argument("path", nargs="?")
+    s.add_argument("--write", action="store_true", help="migrate: 목록만 보이지 않고 노트를 고친다")
+    s.set_defaults(func=cmd_repo)
     s = sub.add_parser("update", help="도구 저장소 갱신 (변경 내용을 먼저 보여 줌)")
     s.add_argument("--yes", action="store_true")
     s.set_defaults(func=cmd_update)
     args = ap.parse_args()
     if args.cmd == "vault" and args.action == "add" and not (args.name and args.remote):
         ap.error("brain vault add <이름> <원격 주소> [경로]")
+    if args.cmd == "repo" and args.action == "set" and not (args.slug and args.path):
+        ap.error("brain repo set <owner/name> <클론 경로>")
     return args.func(args)
 
 
