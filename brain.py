@@ -11,7 +11,7 @@ vault 자체 설정(담는 범위, 팀 여부, Teams 웹훅, 구성원)은 각 v
 검색 엔진은 두지 않는다. Claude가 INDEX.md를 먼저 읽고 grep으로 찾는다.
 2026-11-24 실측: 노트 58개, 질의 10개에서 grep 10/10, 벡터 검색(e5-large) 6/8.
 
-명령: setup, vault, sync, index, search(초성), lint, conflicts, visualize. 사용법은 README.md 참고.
+명령: setup, vault, sync, index, search(초성), lint, conflicts, visualize, review. 사용법은 README.md 참고.
 """
 from __future__ import annotations
 
@@ -603,26 +603,25 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-def lock_is_stale(p: Path) -> bool:
+def lock_is_stale(p: Path, stale: float) -> bool:
     try:
         text, mtime = p.read_text(encoding="utf-8"), p.stat().st_mtime
     except OSError:
         return False  # 그사이 풀렸다. 다시 잡아 본다
     try:
         pid, at = text.split()
-        return time.time() - float(at) > LOCK_STALE_SECONDS or not pid_alive(int(pid))
+        return time.time() - float(at) > stale or not pid_alive(int(pid))
     except ValueError:  # 잡은 쪽이 아직 pid를 쓰기 전
-        return time.time() - mtime > LOCK_STALE_SECONDS
+        return time.time() - mtime > stale
 
 
-def take_lock(repo: Path, wait: float) -> bool:
-    p = repo / ".git" / "brain.lock"
+def take_lock(p: Path, wait: float, stale: float = LOCK_STALE_SECONDS) -> bool:
     deadline = time.time() + wait
     while True:
         try:
             fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            if lock_is_stale(p):
+            if lock_is_stale(p, stale):
                 p.unlink(missing_ok=True)
             elif time.time() >= deadline:
                 return False
@@ -634,8 +633,7 @@ def take_lock(repo: Path, wait: float) -> bool:
         return True
 
 
-def release_lock(repo: Path) -> None:
-    p = repo / ".git" / "brain.lock"
+def release_lock(p: Path) -> None:
     try:
         mine = p.read_text(encoding="utf-8").split()[:1] == [str(os.getpid())]
     except OSError:
@@ -710,8 +708,8 @@ def merge_and_push(v: Vault) -> list[str]:
 
 
 def sync_vault(v: Vault, policy: Policy, max_age: float) -> list[str]:
-    repo, problems = v.path, []
-    if not take_lock(repo, policy.lock_wait):
+    repo, problems, lock = v.path, [], v.path / ".git" / "brain.lock"
+    if not take_lock(lock, policy.lock_wait):
         return [f"{v.name}: 다른 동기화가 진행 중이라 건너뜀, 다음 동기화 때 올림"] if policy.lock_wait else []
     try:
         if rebasing(repo):
@@ -733,7 +731,7 @@ def sync_vault(v: Vault, policy: Policy, max_age: float) -> list[str]:
             return problems + fast_forward(v)
         return problems + merge_and_push(v)
     finally:
-        release_lock(repo)
+        release_lock(lock)
 
 
 def sync_all(policy: Policy, max_age: float) -> list[str]:
@@ -750,8 +748,13 @@ def sync_all(policy: Policy, max_age: float) -> list[str]:
 
 
 def cmd_sync(args) -> int:
-    """훅에서 돌기 때문에 실패해도 세션을 막지 않는다. 문제와 충돌만 한 줄씩 출력한다."""
-    for line in sync_all(POLICIES[args.direction], FRESH_SECONDS):
+    """훅에서 돌기 때문에 실패해도 세션을 막지 않는다. 문제와 충돌, 후보 알림만 한 줄씩 출력한다."""
+    if os.environ.get("BRAIN_DRAFTING"):
+        return 0  # 후보 초안을 만드는 claude -p 안에서는 아무것도 하지 않는다
+    lines = sync_all(POLICIES[args.direction], FRESH_SECONDS)
+    if args.direction in ("fresh", "pull"):
+        lines.append(review_notice(hook_session()))
+    for line in filter(None, lines):
         print(f"[brain] {line}")
     return 0
 
@@ -791,10 +794,11 @@ def source_stale(n: Note) -> str | None:
     repo, path, commit = n.fm.get("repo"), n.fm.get("path"), n.fm.get("commit")
     if not (repo and path and commit):
         return "origin=repo 이면 repo, path, commit 필요"
-    local = HOME / str(repo)
+    local = repo_dir(n)
     if not (local / ".git").exists():
         return None  # 이 머신에 없는 repo는 건너뜀
-    r = git(local, "log", "--oneline", f"{commit}..HEAD", "--", str(path))
+    ref = remote_ref(local) or "HEAD"  # 로컬에서 pull하지 않아도 머지된 변경을 잡는다
+    r = git(local, "log", "--oneline", f"{commit}..{ref}", "--", str(path))
     if r.returncode != 0:
         return f"커밋 {commit}을 {repo}에서 찾지 못함"
     if r.stdout.strip():
@@ -905,14 +909,14 @@ VENDOR = {  # 한 번 받아 캐시에 두고, 그 뒤로는 네트워크 없이
 }
 
 
-def cache_dir() -> Path:
+def cache_root() -> Path:
     base = os.environ.get("LOCALAPPDATA") if os.name == "nt" else os.environ.get("XDG_CACHE_HOME")
-    return Path(base or HOME / ".cache") / "brain" / "vendor"
+    return Path(base or HOME / ".cache") / "brain"
 
 
 def vendor_js(name: str) -> str:
     url, sha = VENDOR[name]
-    p = cache_dir() / name
+    p = cache_root() / "vendor" / name
     if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest() != sha:
         data = urllib.request.urlopen(url, timeout=30).read()
         if hashlib.sha256(data).hexdigest() != sha:
@@ -972,6 +976,455 @@ def cmd_visualize(args) -> int:
     print(f"그래프: {out}")
     if not args.no_open:
         webbrowser.open(out.resolve().as_uri())
+    return 0
+
+
+# ---------- review: 후보 제안 ----------
+# 결론이 굳은 신호에서 capture 후보를 만들고, 사람이 /brain review 로 확인한 것만 쓴다.
+#   개발: Source 노트가 가리키는 repo의 원격 기본 브랜치에 들어간 docs 변경(머지가 신호)
+#   대화: 30분 동안 바뀌지 않은 Claude Code 대화 기록(조용해짐이 신호). claude -p 로 초안을 만든다
+# 무거운 일(fetch, 초안)은 분리된 "review --scan" 프로세스가 하고, 훅은 캐시만 읽어 한 줄을 알린다.
+# 후보는 vault 밖 로컬 캐시에 둔다. 확인 전 후보에는 어느 vault에도 넣으면 안 될 내용이 섞일 수 있다.
+#   scan.json    scan만 쓴다: 개발 후보(매번 다시 계산), 대화별 초안과 어디까지 읽었는지
+#   decided.json review --done/--reject 만 쓴다: 처리한 후보 id. 다시 띄우지 않는다
+#   notified.json 훅만 쓴다: 세션별로 마지막에 알린 후보 수
+#   drafts.jsonl 초안 호출마다 한 줄(토큰, 비용)
+
+REVIEW_CFG = REGISTRY.parent / "review.json"
+REVIEW_DEFAULTS = {"enabled": True, "quiet_minutes": 30, "drafts_per_scan": 5, "model": "haiku"}
+SCAN_EVERY = 300
+REPO_FETCH_SECONDS = 300
+SCAN_LOCK_STALE = 3600
+DRAFT_TIMEOUT = 180
+DRAFT_ATTEMPTS = 3
+DRAFT_CHAR_LIMIT = 60000  # 약 4만 토큰. 넘으면 앞부분부터 버린다
+CLAUDE_CHAR_LIMIT = 1500  # Claude 답 하나에서 읽는 앞부분. 결론은 보통 앞에 있다
+NOTE_TYPES = ["Decision", "Project", "Concept", "Person", "Org"]
+KIND_LABEL = {"update": "갱신", "move": "옮김", "delete": "삭제", "new-doc": "새 문서", "decision": "결정", "fact": "사실"}
+PR_RE = re.compile(r"\(#(\d+)\)")
+TAG_RE = re.compile(r"<(system-reminder|local-command-stdout|local-command-stderr|local-command-caveat|command-name|command-message)>.*?</\1>", re.S)
+EXCLUDE_RE = re.compile(r"(넣|적|담)지 않")
+
+
+def read_json(p: Path, default):
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(p: Path, data) -> None:
+    """임시 파일에 쓰고 바꿔 넣는다. 읽는 쪽(훅)이 반쯤 쓴 파일을 보지 않게."""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def cand_dir() -> Path:
+    return cache_root() / "candidates"
+
+
+def review_cfg() -> dict:
+    saved = read_json(REVIEW_CFG, {})
+    if "since" not in saved:  # 처음 돈 시각부터 읽는다. 켜자마자 옛 기록을 한꺼번에 읽지 않게
+        saved["since"] = datetime.now().isoformat(timespec="seconds")
+        write_json(REVIEW_CFG, saved)
+    return {**REVIEW_DEFAULTS, **saved}
+
+
+# 신호 1. 원격 기본 브랜치에 들어간 docs 변경
+
+def repo_dir(n: Note) -> Path:
+    r = str(n.fm.get("repo"))
+    return expand(r) if r.startswith("~") or Path(r).is_absolute() else HOME / r
+
+
+def remote_ref(repo: Path) -> str | None:
+    """원격 기본 브랜치 이름. 5분 안에 받은 repo는 다시 받지 않는다. 받기 실패면 있던 원격 기준으로."""
+    p = cache_root() / "repos.json"
+    seen = read_json(p, {})
+    if time.time() - seen.get(str(repo), 0) >= REPO_FETCH_SECONDS:
+        try:
+            git(repo, "fetch", "-q", "origin", timeout=20)
+        except subprocess.TimeoutExpired:
+            pass
+        seen[str(repo)] = time.time()  # 실패해도 남긴다. 오프라인에서 매번 20초씩 기다리지 않게
+        write_json(p, seen)
+    for ref in ("origin/HEAD", "origin/main", "origin/master"):
+        if git(repo, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}").returncode == 0:
+            return ref
+    return None
+
+
+def last_commit(repo: Path, ref: str, path: str, *flags) -> tuple[str, int, str]:
+    """(짧은 해시, 커밋 시각, 제목)"""
+    out = git(repo, "log", "-1", "--format=%h%x1f%ct%x1f%s", *flags, ref, "--", path).stdout.strip().split("\x1f", 2)
+    return (out[0], int(out[1]), out[2]) if len(out) == 3 else ("", 0, "")
+
+
+def name_status(repo: Path, a: str, b: str, *paths) -> list[list[str]]:
+    """git diff --name-status -M 결과를 [상태, 경로, (새 경로)] 목록으로. -z라 한글 경로도 그대로."""
+    out = git(repo, "diff", "-z", "--name-status", "-M", a, b, "--", *paths).stdout.split("\0")
+    rows, i = [], 0
+    while i < len(out) - 1:
+        n = 3 if out[i][:1] in "RC" else 2
+        rows.append(out[i:i + n])
+        i += n
+    return rows
+
+
+def repo_candidates(repo: Path, ref: str, notes: list[Note], since: float) -> list[dict]:
+    out, covered = [], {str(n.fm["path"]) for n in notes}
+    for n in notes:
+        path, commit = str(n.fm["path"]), str(n.fm["commit"])
+        log = git(repo, "log", "--format=%h%x1f%s", f"{commit}..{ref}", "--", path)
+        if log.returncode != 0 or not log.stdout.strip():
+            continue  # 바뀌지 않았거나 commit을 못 찾음(lint가 알림)
+        subjects = [line.split("\x1f", 1)[1] for line in log.stdout.splitlines()]
+        c = {"source": "repo", "vault": n.repo, "note": n.rel, "title": n.title, "description": n.description,
+             "repo": short_home(repo), "path": path, "ref": ref, "commit": last_commit(repo, ref, path)[0],
+             "prs": sorted({f"#{m}" for s in subjects for m in PR_RE.findall(s)}, key=lambda s: int(s[1:])),
+             "subjects": subjects[:5]}
+        if git(repo, "cat-file", "-e", f"{ref}:{path}").returncode == 0:
+            c["kind"] = "update"
+        else:
+            moved = next((row[2] for row in name_status(repo, commit, ref) if row[0][:1] == "R" and row[1] == path), "")
+            c.update(kind="move" if moved else "delete", new_path=moved)
+            if moved:
+                covered.add(moved)
+                c["commit"] = last_commit(repo, ref, moved)[0]
+        out.append(c)
+    # 새 문서: 이 repo의 가장 최근 Source 노트 commit 뒤에 docs/에 생긴 문서. 이 기능을 켠 뒤의 머지만 본다
+    # (그 전부터 연결하지 않은 문서는 ingest에서 고르지 않은 것이라 한꺼번에 띄우지 않는다)
+    stamps = {str(n.fm["commit"]): git(repo, "log", "-1", "--format=%ct", str(n.fm["commit"])).stdout.strip() for n in notes}
+    newest = max((c for c in stamps if stamps[c].isdigit()), key=lambda c: int(stamps[c]), default=None)
+    if newest:
+        vault = max({n.repo for n in notes}, key=lambda v: sum(n.repo == v for n in notes))
+        for row in name_status(repo, newest, ref, "docs/"):
+            path = row[-1]
+            if row[0] != "A" or not path.endswith(".md") or path in covered:
+                continue
+            sha, at, subject = last_commit(repo, ref, path, "--diff-filter=A")
+            if at < since:
+                continue
+            out.append({"source": "repo", "kind": "new-doc", "vault": vault, "note": "", "title": path,
+                        "description": "", "repo": short_home(repo), "path": path, "ref": ref, "commit": sha,
+                        "prs": [f"#{m}" for m in PR_RE.findall(subject)], "subjects": [subject]})
+    for c in out:
+        key = f"{c['kind']}|{c['vault']}|{c['note'] or c['path']}|{c['commit']}"
+        c["id"] = "r-" + hashlib.sha1(f"{c['repo']}|{key}".encode()).hexdigest()[:10]
+    return out
+
+
+def scan_sources(since: float) -> list[dict]:
+    by_repo: dict[Path, list[Note]] = {}
+    for n in load_notes():
+        if n.type == "Source" and n.fm.get("origin") == "repo" and n.fm.get("repo") and n.fm.get("path") and n.fm.get("commit"):
+            by_repo.setdefault(repo_dir(n), []).append(n)
+    out = []
+    for repo, notes in by_repo.items():
+        if not (repo / ".git").exists():
+            continue  # 이 컴퓨터에 없는 repo
+        ref = remote_ref(repo)
+        if ref:
+            out += repo_candidates(repo, ref, notes, since)
+    return out
+
+
+# 신호 2. 조용해진 대화
+
+def projects_dir() -> Path:
+    """Claude Code 대화 기록 폴더. BRAIN_PROJECTS는 시험용으로 기록 위치만 바꿀 때(로그인 설정은 그대로)."""
+    if os.environ.get("BRAIN_PROJECTS"):
+        return Path(os.environ["BRAIN_PROJECTS"])
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude") / "projects"
+
+
+def message_text(d: dict) -> str:
+    c = (d.get("message") or {}).get("content")
+    parts = [c] if isinstance(c, str) else [x.get("text", "") for x in c or [] if isinstance(x, dict) and x.get("type") == "text"]
+    text = TAG_RE.sub("", "\n".join(parts))
+    return re.sub(r"</?command-args>", "", text).strip()
+
+
+def read_transcript(p: Path, start: int) -> tuple[list[tuple[str, str]], int, dict]:
+    """(start 줄부터의 사용자와 Claude의 글, 전체 줄 수, 세션 정보). 도구 입력과 결과, subagent, 요약은 뺀다."""
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    turns, meta = [], {}
+    for i, line in enumerate(lines):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("type") not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary"):
+            continue
+        text = message_text(d)
+        if not text:
+            continue
+        meta.setdefault("started", str(d.get("timestamp", ""))[:16].replace("T", " "))
+        if d["type"] == "user":
+            meta.setdefault("first", text[:80])
+        if i >= start:
+            turns.append(("사용자" if d["type"] == "user" else "Claude", text))
+    return turns, len(lines), meta
+
+
+def render_turns(turns: list[tuple[str, str]]) -> str:
+    rows = [f"[{who}] {text if who == '사용자' else text[:CLAUDE_CHAR_LIMIT]}" for who, text in turns]
+    kept, size = [], 0
+    for row in reversed(rows):  # 결론은 뒤에 있으니 넘치면 앞을 버린다
+        if kept and size + len(row) > DRAFT_CHAR_LIMIT:
+            kept.append("(앞부분 생략)")
+            break
+        kept.append(row)
+        size += len(row)
+    return "\n\n".join(reversed(kept))
+
+
+DRAFT_PROMPT = """너는 Claude Code 대화 기록에서 지식 저장소(brain)에 남길 후보를 고른다. 노트를 쓰지 않고 후보 목록만 낸다.
+
+남길 것: 대화에서 정해진 결정, 합의, 확인된 사실(실측 값, 설정, 위치, 사람과 역할). 사용자가 직접 말했거나 동의한 것, 실행해서 확인한 것만.
+남기지 않을 것: 질문, 아직 검토 중인 안, 일반 지식, 코드나 문서를 열면 바로 알 수 있는 것, 진행 상황 보고, 도구를 쓴 과정, 사용자의 말투나 작업 선호, 대화 안에서 이미 brain에 기록했다고 한 것.
+대화 길이로 거르지 않는다. 한두 마디에 결정이 났어도 낸다. 남길 것이 없으면 빈 목록을 낸다.
+나중에 다른 대화에서 다시 찾아볼 만한 것만 고른다. final 후보는 한 대화에서 보통 0~3개, 많아야 5개. 작은 것 여러 개보다 묶어서 하나로 낸다.
+
+결정이 대화 중에 바뀌었으면 마지막 결론만 status "final"로 내고, 바뀌기 전 결론은 status "reversed"로 따로 낸다. final 후보의 before에는 바뀌기 전 결론을 한 줄로 쓰고, 바뀐 적 없으면 빈 문자열로 둔다.
+
+type: Decision(결정), Project(프로젝트 현황), Concept(쓰는 법, 함정), Person(사람), Org(조직).
+vault: 아래 vault 목록의 scope와 "넣지 않는다" 규칙으로 고른다. 맞는 vault가 없거나 애매하면 "?".
+title은 40자 이내, description은 결론을 80자 이내 한 문장으로, quote는 근거가 된 대화 한 줄을 그대로 100자 이내로 쓴다. 모두 한국어.
+
+"이미 낸 후보"가 있으면 이어진 대화에 맞게 고친 전체 목록을 다시 낸다. "처리한 후보"는 다시 내지 않는다. 이어진 대화가 처리한 후보의 결론을 바꿨으면 새 후보로 낸다."""
+
+DRAFT_SCHEMA = {"type": "object", "required": ["candidates"], "properties": {"candidates": {"type": "array", "items": {
+    "type": "object", "required": ["type", "title", "vault", "description", "quote", "status", "before"],
+    "properties": {"type": {"type": "string", "enum": NOTE_TYPES}, "title": {"type": "string"},
+                   "vault": {"type": "string"}, "description": {"type": "string"}, "quote": {"type": "string"},
+                   "status": {"type": "string", "enum": ["final", "reversed"]}, "before": {"type": "string"}}}}}}
+
+
+def vault_brief(v: Vault) -> str:
+    rules = []
+    p = v.path / "CLAUDE.md"
+    if p.exists():
+        rules = [ln.strip(" -") for ln in p.read_text(encoding="utf-8").splitlines() if EXCLUDE_RE.search(ln)]
+    return f"- {v.name}: {v.cfg.get('scope', '')}" + "".join(f"\n  - {r}" for r in rules)
+
+
+def draft_input(vs: list[Vault], turns, mine: list[dict], done: list[dict]) -> str:
+    parts = ["## vault 목록", *map(vault_brief, vs)]
+    if mine:
+        parts += ["", "## 이미 낸 후보"] + [f"- [{c['type']}] {c['title']}: {c['description']} ({c['status']})" for c in mine]
+    if done:
+        parts += ["", "## 처리한 후보"] + [f"- {c['title']}" for c in done]
+    return "\n".join(parts + ["", "## 대화", render_turns(turns)])
+
+
+def draft(text: str, model: str) -> tuple[list[dict], dict]:
+    """claude -p 한 번. 훅, 플러그인, CLAUDE.md, 도구 없이(--safe-mode, --tools "") 기록도 남기지 않는다."""
+    exe = shutil.which("claude")
+    if not exe:
+        raise FileNotFoundError("claude 명령이 없음")
+    cmd = [exe, "-p", "--safe-mode", "--model", model, "--no-session-persistence", "--tools", "",
+           "--output-format", "json", "--json-schema", json.dumps(DRAFT_SCHEMA), "--system-prompt", DRAFT_PROMPT,
+           "stdin으로 받은 대화 기록에서 brain 후보를 골라라"]
+    with tempfile.TemporaryDirectory() as d:
+        r = subprocess.run(cmd, input=text, cwd=d, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=DRAFT_TIMEOUT, env={**os.environ, "BRAIN_DRAFTING": "1"})
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        raise RuntimeError(f"claude 출력이 JSON이 아님: {first_line(r.stdout or r.stderr)}")
+    items = (out.get("structured_output") or {}).get("candidates")
+    if out.get("is_error") or not isinstance(items, list):
+        raise RuntimeError(f"claude 실패: {first_line(str(out.get('result')))}")
+    u = out.get("usage") or {}
+    usage = {"input_tokens": sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
+             "output_tokens": int(u.get("output_tokens") or 0), "cost_usd": out.get("total_cost_usd") or 0}
+    return items, usage
+
+
+def clean_candidates(items: list, names: set[str], sid: str, info: dict) -> list[dict]:
+    """모델 출력은 바깥 데이터다. 모양이 맞는 것만 남기고 길이를 자른다."""
+    out = {}
+    for it in items:
+        if not isinstance(it, dict) or not str(it.get("title") or "").strip():
+            continue
+        title = str(it["title"]).strip()[:60]
+        t = it.get("type") if it.get("type") in NOTE_TYPES else "Concept"
+        cid = f"s-{sid[:8]}-" + hashlib.sha1(norm(title).encode()).hexdigest()[:6]
+        out[cid] = {"id": cid, "source": "session", "kind": "decision" if t == "Decision" else "fact", "type": t,
+                    "title": title, "vault": it.get("vault") if it.get("vault") in names else "?",
+                    "description": str(it.get("description") or "")[:120], "quote": str(it.get("quote") or "")[:160],
+                    "status": "reversed" if it.get("status") == "reversed" else "final",
+                    "before": str(it.get("before") or "")[:120], **info}
+    return list(out.values())
+
+
+def quiet_transcripts(cfg: dict, sessions: dict) -> list[tuple[Path, float]]:
+    since = datetime.fromisoformat(cfg["since"]).timestamp()
+    cutoff = time.time() - cfg["quiet_minutes"] * 60
+    out = []
+    for p in projects_dir().glob("*/*.jsonl"):  # 하위 폴더의 subagent 기록은 빠진다
+        try:
+            m = p.stat().st_mtime
+        except OSError:
+            continue
+        s = sessions.get(p.stem, {})
+        if since <= m <= cutoff and s.get("mtime") != m and not (s.get("failed_mtime") == m and s.get("attempts", 0) >= DRAFT_ATTEMPTS):
+            out.append((p, m))
+    return sorted(out, key=lambda x: x[1], reverse=True)
+
+
+def draft_session(p: Path, mtime: float, prev: dict, decided: dict, vs: list[Vault], model: str) -> dict:
+    sid = p.stem
+    turns, nlines, meta = read_transcript(p, prev.get("lines", 0))
+    base = {"transcript": str(p), "mtime": mtime, "lines": nlines, "started": meta.get("started", ""), "first": meta.get("first", "")}
+    if not turns:  # 이어진 부분에 글이 없음(도구 결과만 붙음). 지난 후보를 그대로 둔다
+        return {**prev, **base}
+    old = prev.get("candidates", [])
+    items, usage = draft(draft_input(vs, turns, [c for c in old if c["id"] not in decided],
+                                     [c for c in old if c["id"] in decided]), model)
+    info = {"session": sid, "transcript": str(p), "started": base["started"], "first": base["first"]}
+    fresh = clean_candidates(items, {v.name for v in vs}, sid, info)
+    kept = [c for c in old if c["id"] in decided and c["id"] not in {f["id"] for f in fresh}]
+    with open(cand_dir() / "drafts.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"at": datetime.now().isoformat(timespec="seconds"), "session": sid, "chars": sum(len(t) for _, t in turns),
+                             "candidates": len(fresh), **usage}, ensure_ascii=False) + "\n")
+    return {**base, "candidates": fresh + kept}
+
+
+def run_scan() -> str:
+    cfg = review_cfg()
+    d = cand_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    lock = d / "scan.lock"
+    if not take_lock(lock, 0, stale=SCAN_LOCK_STALE):
+        return "다른 scan이 진행 중"
+    try:
+        scan = read_json(d / "scan.json", {})
+        scan["scanned_at"] = datetime.now().isoformat(timespec="seconds")
+        errors = []
+        try:
+            scan["repos"] = scan_sources(datetime.fromisoformat(cfg["since"]).timestamp())
+        except Exception as e:  # 한 신호가 실패해도 다른 신호는 돈다
+            errors.append(f"개발 후보: {e}")
+        write_json(d / "scan.json", scan)
+        sessions = scan.setdefault("sessions", {})
+        for sid in [s for s, v in sessions.items() if v.get("transcript") and not Path(v["transcript"]).exists()]:
+            del sessions[sid]  # Claude Code가 지운 기록(기본 30일)은 캐시에서도 뺀다. 훅이 읽는 파일이 계속 커지지 않게
+        decided = read_json(d / "decided.json", {})
+        vs = vaults()
+        todo = quiet_transcripts(cfg, sessions)[:cfg["drafts_per_scan"]]
+        for p, mtime in todo:
+            prev = sessions.get(p.stem, {})
+            try:
+                sessions[p.stem] = draft_session(p, mtime, prev, decided, vs, cfg["model"])
+            except FileNotFoundError as e:
+                errors.append(str(e))
+                break
+            except (RuntimeError, subprocess.TimeoutExpired, OSError) as e:
+                tries = prev.get("attempts", 0) + 1 if prev.get("failed_mtime") == mtime else 1
+                sessions[p.stem] = {**prev, "failed_mtime": mtime, "attempts": tries}
+                errors.append(f"{p.stem[:8]}: {first_line(str(e))}")
+            write_json(d / "scan.json", scan)  # 하나 끝날 때마다 남긴다. 중간에 죽어도 다음 scan이 이어 간다
+        scan["errors"] = errors
+        write_json(d / "scan.json", scan)
+        return f"개발 후보 {len(scan.get('repos', []))}개, 대화 {len(todo)}개 확인" + (f", 오류 {len(errors)}" if errors else "")
+    finally:
+        release_lock(lock)
+
+
+# 알림과 확인
+
+def pending() -> list[dict]:
+    d = cand_dir()
+    scan, decided = read_json(d / "scan.json", {}), read_json(d / "decided.json", {})
+    items = list(scan.get("repos", []))
+    for s in scan.get("sessions", {}).values():
+        items += [c for c in s.get("candidates", []) if c.get("status") == "final"]
+    return [c for c in items if c["id"] not in decided]
+
+
+def start_scan() -> None:
+    """훅을 붙잡지 않게 분리된 프로세스로 띄우고 기다리지 않는다."""
+    stamp_p = cand_dir() / "last-scan"
+    try:
+        if time.time() - float(stamp_p.read_text(encoding="utf-8")) < SCAN_EVERY:
+            return
+    except (OSError, ValueError):
+        pass
+    stamp_p.parent.mkdir(parents=True, exist_ok=True)
+    stamp_p.write_text(str(time.time()), encoding="utf-8")
+    kw = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+          else {"start_new_session": True})
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "review", "--scan"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **kw)
+
+
+def hook_session() -> str:
+    if sys.stdin.isatty():
+        return ""
+    try:
+        return str(json.loads(sys.stdin.read() or "{}").get("session_id") or "")
+    except ValueError:
+        return ""
+
+
+def review_notice(session: str) -> str | None:
+    if not read_registry() or not review_cfg()["enabled"]:
+        return None
+    start_scan()
+    items = pending()
+    dev = sum(c["source"] == "repo" for c in items)
+    if session:  # 같은 세션에는 후보 수가 바뀔 때만 다시 알린다
+        p = cand_dir() / "notified.json"
+        seen = read_json(p, {})
+        if seen.get(session) == [dev, len(items) - dev]:
+            return None
+        seen.pop(session, None)
+        seen[session] = [dev, len(items) - dev]
+        write_json(p, dict(list(seen.items())[-200:]))
+    if not items:
+        return None
+    return f"브레인 후보 {len(items)}개 대기 (개발 {dev}, 대화 {len(items) - dev}). /brain review"
+
+
+def review_list() -> dict:
+    scan = read_json(cand_dir() / "scan.json", {})
+    out = []
+    for c in pending():
+        c = {k: v for k, v in c.items() if v not in ("", [], None) and k != "status"}
+        out.append({"label": KIND_LABEL[c["kind"]], **c})
+    return {"candidates": out, "scanned_at": scan.get("scanned_at"), "errors": scan.get("errors", [])}
+
+
+def cmd_review(args) -> int:
+    if args.scan:
+        print(run_scan())
+        return 0
+    if args.enable or args.disable:
+        saved = read_json(REVIEW_CFG, {})
+        saved["enabled"] = bool(args.enable)
+        write_json(REVIEW_CFG, saved)
+        print("후보 제안 " + ("켬" if args.enable else "끔"))
+        return 0
+    ids = args.done or args.reject
+    if ids:
+        known = {c["id"]: c for c in pending()}
+        p = cand_dir() / "decided.json"
+        decided = read_json(p, {})
+        for i in ids:
+            if i not in known:
+                print(f"대기 후보에 없음: {i}")
+                continue
+            decided[i] = {"state": "done" if args.done else "rejected", "at": datetime.now().isoformat(timespec="seconds"),
+                          "title": known[i]["title"]}
+        write_json(p, decided)
+        print(f"남은 후보 {len(pending())}개")
+        return 0
+    print(json.dumps(review_list(), ensure_ascii=False, indent=1))
     return 0
 
 
@@ -1110,6 +1563,14 @@ def main() -> int:
     sub.add_parser("lint").set_defaults(func=cmd_lint)
     sub.add_parser("conflicts").set_defaults(func=cmd_conflicts)
     sub.add_parser("setup").set_defaults(func=cmd_setup)
+    s = sub.add_parser("review", help="후보 제안: 대기 후보 JSON, --scan, --done/--reject <id...>")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--scan", action="store_true", help="머지된 docs 변경과 조용해진 대화에서 후보를 만든다")
+    g.add_argument("--done", nargs="+", metavar="ID", help="기록한 후보")
+    g.add_argument("--reject", nargs="+", metavar="ID", help="거절한 후보. 다시 띄우지 않는다")
+    g.add_argument("--enable", action="store_true")
+    g.add_argument("--disable", action="store_true")
+    s.set_defaults(func=cmd_review)
     s = sub.add_parser("update", help="도구 저장소 갱신 (변경 내용을 먼저 보여 줌)")
     s.add_argument("--yes", action="store_true")
     s.set_defaults(func=cmd_update)

@@ -79,7 +79,8 @@ class Team:
 
     def brain(self, who, *args) -> subprocess.CompletedProcess:
         env = {**os.environ, "BRAIN_VAULTS": str(self.root / f"reg-{who}.json"),
-               "BRAIN_NOTIFY_DRYRUN": str(self.root / f"notify-{who}.jsonl")}
+               "BRAIN_NOTIFY_DRYRUN": str(self.root / f"notify-{who}.jsonl"),
+               "XDG_CACHE_HOME": str(self.root / f"cache-{who}"), "BRAIN_PROJECTS": str(self.root / "projects")}
         return subprocess.run([sys.executable, str(CLI), *args], cwd=self.root / who, env=env,
                               capture_output=True, text=True, encoding="utf-8")
 
