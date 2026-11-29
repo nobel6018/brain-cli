@@ -42,7 +42,7 @@ TYPES = ["Project", "Decision", "Concept", "Person", "Org", "Source", "Journal"]
 FOLDERS = {"Project": "projects", "Decision": "decisions", "Concept": "concepts", "Person": "people",
            "Org": "orgs", "Source": "sources", "Journal": "journal"}
 NOT_NOTES = {"README.md", "CLAUDE.md", "INDEX.md"}
-SKIP_DIRS = {".git", ".brain", ".obsidian", "node_modules", "skill", "tools"}
+SKIP_DIRS = {".git", ".brain", "node_modules"}
 HOOK_MARK = "brain.py\" sync"
 CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
 FRESH_SECONDS = 300  # 프롬프트마다 도는 훅은 5분에 한 번만 네트워크를 쓴다
@@ -93,10 +93,6 @@ class Vault:
     @property
     def team(self) -> bool:
         return bool(self.cfg.get("team"))
-
-    @property
-    def scope(self) -> str:
-        return str(self.cfg.get("scope") or "")
 
 
 def read_registry() -> list[dict]:
