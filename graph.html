@@ -846,7 +846,8 @@ let W = innerWidth, H = innerHeight, PR = 1, drawW = 2, drawH = 2;
 const HOME_PHI = () => W < H ? 0.86 : 1.04;
 const cam = { target: new V3(), radius: 200, theta: 0.7, phi: 1.04 };
 const HOME = { target: new V3(), radius: 200 };
-const vel = { theta: 0, phi: 0 };
+// 끌기를 놓은 뒤의 관성(rad/초). 놓기 직전 100ms의 손 속도에서 시작해 GLIDE_TAU초 시간 상수로 줄어든다
+const vel = { theta: 0, phi: 0 }, GLIDE_TAU = 0.3, GLIDE_MAX = 3;
 const off = { x: 0, y: 0, tx: 0, ty: 0 };
 let fly = null, lastInput = performance.now(), touched = false, driftK = 0, driftT = 0, dragging = false;
 // WASD와 방향키: 누르는 동안 궤도 중심을 화면 평면에서 옮긴다. 속도는 거리(cam.radius)에 비례
@@ -929,8 +930,8 @@ function stepCamera(now, dt) {
   } else {
     if (selected >= 0 && morphAnim) cam.target.copy(starVec(selected));
     if (!dragging && (vel.theta || vel.phi)) {
-      cam.theta += vel.theta; cam.phi = Math.min(2.9, Math.max(0.2, cam.phi + vel.phi));
-      const k = Math.pow(0.88, dt * 60); vel.theta *= k; vel.phi *= k; if (Math.abs(vel.theta) + Math.abs(vel.phi) < 1e-5) vel.theta = vel.phi = 0;
+      cam.theta += vel.theta * dt; cam.phi = Math.min(2.9, Math.max(0.2, cam.phi + vel.phi * dt));
+      const k = Math.exp(-dt / GLIDE_TAU); vel.theta *= k; vel.phi *= k; if (Math.abs(vel.theta) + Math.abs(vel.phi) < 0.05) vel.theta = vel.phi = 0;
     }
   }
   // 가만히 두면 아주 느리게 표류한다. 입력이 오면 그 프레임에 0으로 멈추고(activity), 다시 손을 떼고 12초 뒤 4초에 걸쳐 살아난다
@@ -989,7 +990,7 @@ canvas.addEventListener("pointerdown", e => {
   activity(); fly = null;
   canvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (pointers.size === 1) gesture = { x: e.clientX, y: e.clientY, t: performance.now(), moved: 0, touch: e.pointerType !== "mouse" };
+  if (pointers.size === 1) gesture = { x: e.clientX, y: e.clientY, t: performance.now(), moved: 0, touch: e.pointerType !== "mouse", trail: [] };
   else if (gesture) gesture.moved = 99;
   dragging = true; vel.theta = vel.phi = 0; canvas.classList.add("drag"); hideTip();
 });
@@ -1005,14 +1006,27 @@ canvas.addEventListener("pointermove", e => {
     if (d0 > 0 && d1 > 0) zoomAt((c.x + d.x) / 2, (c.y + d.y) / 2, d0 / d1);
   } else {
     p.x = e.clientX; p.y = e.clientY; gesture.moved += Math.abs(dx) + Math.abs(dy);
-    vel.theta = -dx * 0.005; vel.phi = -dy * 0.005;
-    cam.theta += vel.theta; cam.phi = Math.min(2.9, Math.max(0.2, cam.phi + vel.phi));
+    const dth = -dx * 0.005, dph = -dy * 0.005, now = performance.now();
+    cam.theta += dth; cam.phi = Math.min(2.9, Math.max(0.2, cam.phi + dph));
+    gesture.trail.push({ t: now, th: dth, ph: dph });
+    while (gesture.trail.length && now - gesture.trail[0].t > 100) gesture.trail.shift();
   }
 });
+// 놓는 순간의 손 속도로 바로 미끄러진다. 멈췄다가 놓으면(마지막 움직임이 50ms보다 오래전) 미끄러지지 않는다
+function throwFrom(trail) {
+  const now = performance.now(), last = trail[trail.length - 1];
+  vel.theta = vel.phi = 0;
+  if (RM || !last || now - last.t > 50) return;
+  const span = Math.max(16, now - trail[0].t) / 1000;
+  let th = 0, ph = 0; for (const s of trail) { th += s.th; ph += s.ph; }
+  const v = Math.hypot(th, ph) / span, k = v > GLIDE_MAX ? GLIDE_MAX / v : 1;
+  vel.theta = th / span * k; vel.phi = ph / span * k;
+}
 function endPointer(e) {
   if (!pointers.delete(e.pointerId)) return;
   if (pointers.size) return;
   dragging = false; canvas.classList.remove("drag"); activity();
+  if (gesture) throwFrom(gesture.trail);
   if (gesture && gesture.moved < 7 && performance.now() - gesture.t < 600 && e.type === "pointerup") {
     vel.theta = vel.phi = 0;
     const i = pick(e.clientX, e.clientY, gesture.touch), now = performance.now();
