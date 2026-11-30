@@ -16,6 +16,7 @@ vault 자체 설정(담는 범위, 팀 여부, Teams 웹훅, 구성원)은 각 v
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -1077,12 +1078,14 @@ def cmd_conflicts(args) -> int:
 # ---------- visualize ----------
 
 VENDOR = {  # 한 번 받아 캐시에 두고, 그 뒤로는 네트워크 없이 HTML에 넣는다. 해시가 다르면 쓰지 않는다
-    "force-graph.min.js": ("https://cdn.jsdelivr.net/npm/force-graph@1.52.1/dist/force-graph.min.js",
-                           "dd7ed6871d5d715c1bf3d06281a652c9c77e613f445f31a48778e6ec07f46173"),
+    "three.min.js": ("https://cdn.jsdelivr.net/npm/three@0.159.0/build/three.min.js",
+                     "7b1c5d75b28d9de15042e2b374f83566d8c7146697af8fdeb4558b0fb528a585"),
     "marked.umd.js": ("https://cdn.jsdelivr.net/npm/marked@18.3.0/lib/marked.umd.js",
                       "f8c7f128939415995e2219e8a84bec42fab27f5980d22e361339e6901da5eadf"),
     "purify.min.js": ("https://cdn.jsdelivr.net/npm/dompurify@3.5.0/dist/purify.min.js",
                       "f69a46022ab1f53e969c8ebbca98172c8995785a9b3be72ea4a12d25b1a1bf67"),
+    "PretendardVariable.woff2": ("https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/woff2/PretendardVariable.woff2",
+                                 "9599f12fd42fc0bce1cd50b47a0c022e108d7aa64dd0d1bb0ed44f3282d900b4"),
 }
 
 
@@ -1091,7 +1094,7 @@ def cache_root() -> Path:
     return Path(base or HOME / ".cache") / "brain"
 
 
-def vendor_js(name: str) -> str:
+def vendor(name: str) -> bytes:
     url, sha = VENDOR[name]
     p = cache_root() / "vendor" / name
     if not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest() != sha:
@@ -1100,7 +1103,7 @@ def vendor_js(name: str) -> str:
             raise RuntimeError(f"{name} 해시가 다름, 받지 않음")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
-    return p.read_text(encoding="utf-8")
+    return p.read_bytes()
 
 
 def graph_data(vs: list[Vault]) -> dict:
@@ -1146,8 +1149,9 @@ def cmd_visualize(args) -> int:
         return 1
     tpl = (TOOL_DIR / "graph.html").read_text(encoding="utf-8")
     data = json.dumps(graph_data(vs), ensure_ascii=False).replace("</", "<\\/")
-    js = "\n".join(vendor_js(n).replace("</script", "<\\/script") for n in VENDOR)
-    html = tpl.replace("/*VENDOR*/", js).replace("/*DATA*/null", data)
+    js = "\n".join(vendor(n).decode("utf-8").replace("</script", "<\\/script") for n in VENDOR if n.endswith(".js"))
+    font = base64.b64encode(vendor("PretendardVariable.woff2")).decode("ascii")
+    html = tpl.replace("/*FONT*/", font).replace("/*VENDOR*/", js).replace("/*DATA*/null", data)
     out = Path(args.out) if args.out else Path(tempfile.gettempdir()) / "brain-graph.html"
     out.write_text(html, encoding="utf-8")
     print(f"그래프: {out}")

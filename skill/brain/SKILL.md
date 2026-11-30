@@ -72,7 +72,7 @@ CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (�
 
 ## visualize
 
-`brain visualize` (`--vault <이름>`으로 하나만). 노드를 누르면 본문이 열린다.
+`brain visualize` (`--vault <이름>`으로 하나만). 노트가 별, 링크가 빛의 줄기, 주제가 성운인 3D 화면이 열린다. 별을 누르면 본문과 백링크가 열린다. 특정 노트에서 열려면 `#select=<id>`, 타입별로 묶으려면 `#view=type`을 주소에 붙인다.
 
 ## 노트 형식
 
