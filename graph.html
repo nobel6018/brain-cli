@@ -140,7 +140,8 @@ uniform float uMorph; uniform vec4 uWin;
 uniform mat4 uInvP; uniform mat4 uCamW; uniform vec3 uCam; uniform vec3 uBox;
 uniform float uTime, uGain, uNear;
 uniform vec3 uSel; uniform vec3 uSelCol; uniform float uSelI;
-float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+// 얇은 실을 듬성한 걸음으로 지나면 규칙적인 줄무늬가 생긴다. 걸음 시작을 화소마다 무작위로 흩어 고운 입자로 바꾼다
+float jitter(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 vec2 boxHit(vec3 ro, vec3 rd, vec3 b) {
   vec3 inv = 1.0 / rd; vec3 t0 = (-b - ro) * inv, t1 = (b - ro) * inv;
   vec3 mn = min(t0, t1), mx = max(t0, t1);
@@ -163,7 +164,7 @@ void main() {
   float t0 = max(h.x, 0.0), t1 = h.y;
   if (t1 <= t0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
   float ds0 = (t1 - t0) / float(STEPS);
-  float t = t0 + ds0 * ign(gl_FragCoord.xy);
+  float t = t0 + ds0 * jitter(gl_FragCoord.xy);
   vec3 col = vec3(0.0); float T = 1.0;
   float ang = uTime * 0.006; mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
   vec3 drift = vec3(uTime * 0.0017, uTime * 0.0011, -uTime * 0.0014);
@@ -182,13 +183,22 @@ void main() {
       float near = smoothstep(1.0, uNear, t);
       vec4 bl = texture(uNoise, q * 0.0085 + vec3(0.13, 0.37, 0.71) + drift * 0.5);
       float dens = pow(f.a * smoothstep(0.4, 0.78, n + f.a * 0.14) * smoothstep(0.16, 0.52, bl.r), 1.3) * 2.1 * near;
-      float lane = bl.g * 0.75 + w.x * 0.5 + 0.12;
-      float dust = smoothstep(0.52, 0.9, lane + (n - 0.5) * 0.5) * smoothstep(0.02, 0.2, f.a) * smoothstep(4.0, 24.0, t);
-      vec3 em = mix(vec3(0.05, 0.12, 0.3), f.rgb * 1.8, smoothstep(0.04, 0.4, dens)) * dens * (0.55 + 1.0 * dens);
+      // 가스는 고르게 퍼지지 않고 가는 실과 막으로 빛난다: 잡음이 0.5를 지나는 얇은 면만 밝고 그 사이는 옅다
+      float gas = texture(uNoise, np * 0.55 + 0.47).g + (n - 0.5) * 0.18;
+      float fil = exp(-(gas - 0.5) * (gas - 0.5) * 140.0);
+      // 빛을 먹는 먼지 띠: 같은 방식의 얇은 면을 낮은 주파수 얼룩으로 군데군데만 남긴다
+      float soot = texture(uNoise, np * 0.45 + 0.71).b + (n - 0.5) * 0.12;
+      float lane = exp(-(soot - 0.5) * (soot - 0.5) * 160.0) * smoothstep(0.4, 0.65, bl.g + w.x * 0.4);
+      float dust = (lane + smoothstep(0.62, 0.9, bl.g * 0.75 + w.x * 0.5 + 0.12 + (n - 0.5) * 0.5) * 0.5) * smoothstep(0.02, 0.2, f.a) * smoothstep(4.0, 24.0, t);
+      // 별이 모인 곳의 빛은 둘레 먼지를 걷어 낸다: 밀도가 높은 성운 몸통에는 먼지 띠가 옅다
+      dust *= 1.0 - 0.7 * smoothstep(0.15, 0.6, f.a);
+      float glow = dens * (0.16 + 1.4 * fil);
+      vec3 hue = max(mix(vec3(dot(f.rgb, vec3(0.2126, 0.7152, 0.0722))), f.rgb, 1.3), 0.0);
+      vec3 em = mix(vec3(0.05, 0.12, 0.3), hue * 1.8, smoothstep(0.04, 0.4, dens)) * glow * (0.6 + 0.3 * dens);
       float dh = length(p - uSel);
-      em += uSelCol * (uSelI * dens * 2.2 / (1.0 + dh * dh * 0.035));
-      float sig = dens * 0.06 + dust * 0.4;
-      col += T * em * ds * 0.03 * uGain;
+      em += uSelCol * (uSelI * glow * 2.2 / (1.0 + dh * dh * 0.035));
+      float sig = dens * 0.28 + dust * 0.8;
+      col += T * em * ds * 0.042 * uGain;
       T *= exp(-sig * ds);
       if (T < 0.015) break;
     }
@@ -198,56 +208,52 @@ void main() {
 }
 </script>
 <script type="x-shader" id="fs-comp">
-varying vec2 vUv; uniform sampler2D uVol; uniform vec2 uTexel; uniform float uCap;
+varying vec2 vUv; uniform sampler2D uVol; uniform vec2 uTexel;
 void main() {
   vec4 c = texture2D(uVol, vUv) * 0.25;
   c += (texture2D(uVol, vUv + uTexel * vec2(1.0, 0.0)) + texture2D(uVol, vUv - uTexel * vec2(1.0, 0.0)) + texture2D(uVol, vUv + uTexel * vec2(0.0, 1.0)) + texture2D(uVol, vUv - uTexel * vec2(0.0, 1.0))) * 0.125;
   c += (texture2D(uVol, vUv + uTexel) + texture2D(uVol, vUv - uTexel) + texture2D(uVol, vUv + uTexel * vec2(1.0, -1.0)) + texture2D(uVol, vUv - uTexel * vec2(1.0, -1.0))) * 0.0625;
-  // 성운 밝기 상한: 아무리 겹쳐도 별보다 한참 어둡게. 밝기만 눌러 색은 그대로 남는다
-  float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-  if (l > 1e-5) { float k = uCap * (1.0 - exp(-l / uCap)); c.rgb = max(mix(vec3(k), c.rgb * (k / l), 1.15), 0.0); }
   gl_FragColor = c;
 }
 </script>
 <script type="x-shader" id="vs-star">
 attribute vec3 aP1; attribute float aSize; attribute vec3 aColor; attribute float aHeat; attribute float aIdx; attribute float aVis; attribute float aEmph; attribute float aSpike;
 uniform sampler2D uVol; uniform float uPx, uTime, uMotion, uMorph, uHover;
-varying vec3 vCol; varying vec3 vTint; varying float vA; varying float vSpike; varying float vSeed; varying float vPx;
+varying vec3 vCol; varying float vA; varying float vSpike; varying float vSeed; varying float vPx;
 void main() {
   vec4 mv = modelViewMatrix * vec4(mix(position, aP1, uMorph), 1.0);
   vec4 cp = projectionMatrix * mv; gl_Position = cp;
   float dist = max(-mv.z, 0.05);
   vec2 suv = clamp(cp.xy / cp.w * 0.5 + 0.5, 0.0, 1.0);
-  float T = texture2D(uVol, suv).a;
-  float veil = mix(1.0, T, clamp((dist - 6.0) / 120.0, 0.0, 0.3));
+  // 별은 구름 속에 있어 시선 위 먼지의 절반쯤만 별 앞에 있다: 투과율의 제곱근
+  float T = sqrt(texture2D(uVol, suv).a);
+  float veil = mix(1.0, T, clamp((dist - 6.0) / 120.0, 0.0, 0.75));
   float isSel = step(1.5, aEmph), isNb = step(0.5, aEmph) - isSel;
   float isHov = 1.0 - step(0.5, abs(aIdx - uHover));
   float tw = 1.0 + 0.22 * sin(uTime * (0.7 + fract(aIdx * 0.618) * 2.2) + aIdx * 1.7) * uMotion;
   float size = aSize * (0.8 + aHeat * 0.55) * (1.0 + isSel * 1.3 + isNb * 0.25 + isHov * 0.5);
-  gl_PointSize = clamp(size * uPx / dist, 4.0, mix(64.0, 220.0, isSel)); vPx = gl_PointSize;
-  vA = (0.5 + 0.5 * aHeat) * mix(veil, 1.0, max(isSel, isNb)) * tw * aVis * (1.0 + isSel * 0.9 + isNb * 0.35 + isHov * 0.6) * mix(smoothstep(1.0, 4.0, dist), 1.0, isSel);
-  vCol = mix(aColor, vec3(1.0, 0.97, 0.93), 0.18 + 0.35 * aHeat); vTint = aColor;
+  gl_PointSize = clamp(size * uPx / dist, 3.0, mix(64.0, 220.0, isSel)); vPx = gl_PointSize;
+  vA = (0.36 + 0.64 * aHeat) * mix(veil, 1.0, max(isSel, isNb)) * tw * aVis * (1.0 + isSel * 0.9 + isNb * 0.35 + isHov * 0.6) * mix(smoothstep(1.0, 4.0, dist), 1.0, isSel);
+  vCol = mix(aColor, vec3(1.0, 0.97, 0.93), 0.18 + 0.35 * aHeat);
   vSpike = max(aSpike, isSel) * min(aVis, 1.0); vSeed = aIdx;
 }
 </script>
 <script type="x-shader" id="fs-star">
 uniform float uTime, uMotion;
-varying vec3 vCol; varying vec3 vTint; varying float vA; varying float vSpike; varying float vSeed; varying float vPx;
+varying vec3 vCol; varying float vA; varying float vSpike; varying float vSeed; varying float vPx;
 void main() {
   vec2 p = gl_PointCoord * 2.0 - 1.0; float r2 = dot(p, p);
   if (r2 > 1.0) discard;
-  // 중심은 희게 밝고, 둘레 빛은 타입 색을 채도 높여
-  vec3 tint = max(mix(vec3(dot(vTint, vec3(0.333))), vTint, 1.5), 0.0);
-  vec3 glow = tint * (exp(-r2 * 12.0) * 0.32 + exp(-r2 * 3.0) * 0.05);
-  // 작은 별도 중심이 화소 하나 넘게 덮이도록 중심 폭을 화소 기준으로 둔다
-  float a = exp(-r2 * min(70.0, vPx * vPx / 3.5)) * 2.6 * (1.0 + 0.8 * (1.0 - smoothstep(4.0, 14.0, vPx)));
+  // 점광원: 화소 하나 이상 덮는 작은 중심이 성운보다 훨씬 밝아 톤 매핑에서 하얗게 포화하고, 둘레로 제 색이 조금 번진다
+  float a = exp(-r2 * min(70.0, vPx * vPx / 3.5)) * 9.0 + exp(-r2 * 12.0) * 0.22 + exp(-r2 * 3.0) * 0.04;
   if (vSpike > 0.0) {
     float ang = uTime * 0.04 * uMotion + vSeed; float c = cos(ang), s = sin(ang);
     vec2 q = mat2(c, -s, s, c) * p;
     float sp = exp(-abs(q.x) * 60.0) * pow(1.0 - min(abs(q.y), 1.0), 3.0) + exp(-abs(q.y) * 60.0) * pow(1.0 - min(abs(q.x), 1.0), 3.0);
     a += sp * 0.8 * vSpike;
   }
-  gl_FragColor = vec4((mix(vCol, vec3(1.0), 0.45) * a + glow) * vA * (1.0 - smoothstep(0.7, 1.0, sqrt(r2))), 1.0);
+  a *= 1.0 - smoothstep(0.7, 1.0, sqrt(r2));
+  gl_FragColor = vec4(vCol * a * vA, 1.0);
 }
 </script>
 <script type="x-shader" id="vs-line">
@@ -262,43 +268,6 @@ void main() {
 <script type="x-shader" id="fs-line">
 varying vec3 vCol; varying float vA;
 void main() { gl_FragColor = vec4(vCol * vA, 1.0); }
-</script>
-<script type="x-shader" id="vs-shade">
-attribute vec3 aP1; attribute float aSize; attribute float aHeat; attribute float aVis; attribute float aEmph;
-uniform sampler2D uVol; uniform float uPx, uPr, uMorph;
-varying float vA;
-void main() {
-  vec4 mv = modelViewMatrix * vec4(mix(position, aP1, uMorph), 1.0); vec4 cp = projectionMatrix * mv; gl_Position = cp;
-  float dist = max(-mv.z, 0.05);
-  float T = texture2D(uVol, clamp(cp.xy / cp.w * 0.5 + 0.5, 0.0, 1.0)).a;
-  float veil = mix(1.0, T, clamp((dist - 6.0) / 120.0, 0.0, 0.5)), isEm = step(0.5, aEmph);
-  float size = aSize * (0.8 + aHeat * 0.55) * (1.0 + step(1.5, aEmph) * 1.3) * uPx / dist;
-  gl_PointSize = clamp(max(size * 0.9, 32.0 * uPr), 2.0, 260.0);
-  vA = min(aVis, 1.0) * smoothstep(1.0, 4.0, dist) * mix(mix(1.0, veil, 0.5), 1.0, isEm);
-}
-</script>
-<script type="x-shader" id="fs-shade">
-varying float vA;
-void main() { vec2 p = gl_PointCoord * 2.0 - 1.0; float r2 = dot(p, p); if (r2 > 1.0) discard;
-  gl_FragColor = vec4(vA * exp(-r2 * 1.5) * (1.0 - smoothstep(0.6, 1.0, r2)), 0.0, 0.0, 1.0); }
-</script>
-<script type="x-shader" id="vs-lshade">
-attribute vec3 aP1; attribute float aVis;
-uniform float uMorph; uniform vec2 uOff;
-varying float vA;
-void main() {
-  vec4 mv = modelViewMatrix * vec4(mix(position, aP1, uMorph), 1.0); gl_Position = projectionMatrix * mv;
-  gl_Position.xy += uOff * gl_Position.w;
-  vA = aVis * smoothstep(1.0, 5.0, -mv.z);
-}
-</script>
-<script type="x-shader" id="fs-lshade">
-uniform float uK; varying float vA;
-void main() { gl_FragColor = vec4(uK * vA, 0.0, 0.0, 1.0); }
-</script>
-<script type="x-shader" id="fs-shadeapply">
-varying vec2 vUv; uniform sampler2D uMask; uniform float uDark;
-void main() { gl_FragColor = vec4(0.0, 0.0, 0.0, min(texture2D(uMask, vUv).r, 1.0) * uDark); }
 </script>
 <script type="x-shader" id="vs-flow">
 attribute vec3 aA0; attribute vec3 aB0; attribute vec3 aC0; attribute vec3 aA1; attribute vec3 aB1; attribute vec3 aC1;
@@ -397,17 +366,19 @@ vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59
 void main() {
   vec2 uv = vUv; vec2 cc = uv - 0.5; float ca = dot(cc, cc) * 0.012;
   vec3 col = vec3(texture2D(uScene, uv - cc * ca).r, texture2D(uScene, uv).g, texture2D(uScene, uv + cc * ca).b);
-  col += (texture2D(uB1, uv).rgb * 0.5 + texture2D(uB2, uv).rgb * 0.6) * uBloom;
+  col += (texture2D(uB1, uv).rgb * 0.3 + texture2D(uB2, uv).rgb * 0.4) * uBloom;
   // 자동 노출: 성운 안으로 들어가 화면이 밝아지면 노출을 낮춘다
-  col *= uExp * clamp(uKey / exp(texture2D(uAdapt, vec2(0.5)).r), 0.6, 1.25);
+  col *= uExp * clamp(uKey / exp(texture2D(uAdapt, vec2(0.5)).r), 0.2, 1.25);
   col = aces(col);
   float lu = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col *= mix(vec3(0.84, 0.97, 1.12), vec3(1.06, 1.0, 0.92), smoothstep(0.05, 0.7, lu));
   col = mix(col, col * col * (3.0 - 2.0 * col), 0.3);
   float vig = smoothstep(1.25, 0.3, length(cc * vec2(uAspect * 0.85, 1.0))); col *= mix(0.55, 1.0, vig);
   col = pow(col, vec3(1.0 / 2.2));
-  float g = fract(sin(dot(floor(uv * uRes) + fract(uTime * 7.31) * 113.0, vec2(12.9898, 78.233))) * 43758.5453);
-  col += (g - 0.5) * uGrain;
+  // 8비트로 내보내기 직전의 디더링: 두 난수의 합(삼각 분포)이라 부드러운 밝기 변화가 계단으로 끊기지 않는다
+  vec2 px = floor(uv * uRes) + fract(uTime * 7.31) * 113.0;
+  float g = fract(sin(dot(px, vec2(12.9898, 78.233))) * 43758.5453) + fract(sin(dot(px, vec2(39.3468, 11.135))) * 24634.6345);
+  col += (g - 1.0) * uGrain;
   gl_FragColor = vec4(col, 1.0);
 }
 </script>
@@ -741,7 +712,7 @@ const BAKE_MS = performance.now() - T_BAKE0;
 
 const rtOpts = { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false };
 const RT = { vol: new THREE.WebGLRenderTarget(4, 4, rtOpts), scene: new THREE.WebGLRenderTarget(4, 4, rtOpts), bright: new THREE.WebGLRenderTarget(4, 4, rtOpts),
-  a: new THREE.WebGLRenderTarget(4, 4, rtOpts), shade: new THREE.WebGLRenderTarget(4, 4, rtOpts), b: new THREE.WebGLRenderTarget(4, 4, rtOpts), c: new THREE.WebGLRenderTarget(4, 4, rtOpts), d: new THREE.WebGLRenderTarget(4, 4, rtOpts),
+  a: new THREE.WebGLRenderTarget(4, 4, rtOpts), b: new THREE.WebGLRenderTarget(4, 4, rtOpts), c: new THREE.WebGLRenderTarget(4, 4, rtOpts), d: new THREE.WebGLRenderTarget(4, 4, rtOpts),
   lum: new THREE.WebGLRenderTarget(32, 18, { ...rtOpts, type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }),
   ad0: new THREE.WebGLRenderTarget(1, 1, { ...rtOpts, type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }),
   ad1: new THREE.WebGLRenderTarget(1, 1, { ...rtOpts, type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }) };
@@ -753,9 +724,8 @@ const M = {
   vol: passMat("fs-vol", { uA0: { value: null }, uW0: { value: null }, uA1: { value: null }, uW1: { value: null }, uNoise: { value: NOISE }, uMorph: { value: 0 },
     uWin: { value: new THREE.Vector4(0, 0, 0, 1) }, uInvP: { value: new THREE.Matrix4() }, uCamW: { value: new THREE.Matrix4() }, uCam: { value: new V3() }, uBox: { value: BOX },
     uTime: { value: 0 }, uGain: { value: 1 }, uNear: { value: 7 }, uSel: { value: new V3() }, uSelCol: { value: new THREE.Color() }, uSelI: { value: 0 } }, { defines: { STEPS: isMobile ? 36 : 48 } }),
-  comp: passMat("fs-comp", { uVol: { value: null }, uTexel: { value: new THREE.Vector2() }, uCap: { value: 0.13 } }, { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.SrcAlphaFactor, blendEquation: THREE.AddEquation, transparent: true }),
-  shadeApply: passMat("fs-shadeapply", { uMask: { value: null }, uDark: { value: 0.85 } }, { transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneMinusSrcAlphaFactor }),
-  bright: passMat("fs-bright", { uTex: { value: null }, uTexel: { value: new THREE.Vector2() }, uTh: { value: 0.8 } }),
+  comp: passMat("fs-comp", { uVol: { value: null }, uTexel: { value: new THREE.Vector2() } }, { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.SrcAlphaFactor, blendEquation: THREE.AddEquation, transparent: true }),
+  bright: passMat("fs-bright", { uTex: { value: null }, uTexel: { value: new THREE.Vector2() }, uTh: { value: 1.0 } }),
   blur: passMat("fs-blur", { uTex: { value: null }, uDir: { value: new THREE.Vector2() } }),
   lum: passMat("fs-lum", { uTex: { value: null }, uStep: { value: new THREE.Vector2() } }),
   adapt: passMat("fs-adapt", { uLum: { value: null }, uPrev: { value: null }, uRate: { value: 1 }, uRateDown: { value: 1 } }),
@@ -790,19 +760,11 @@ const starGeo = new THREE.BufferGeometry();
   attr(starGeo, "aHeat", h, 1); attr(starGeo, "aIdx", id, 1); attr(starGeo, "aSpike", sp, 1); attr(starGeo, "aVis", starVis, 1); attr(starGeo, "aEmph", starEmph, 1);
   const STARS = new THREE.Points(starGeo, starMat); STARS.frustumCulled = false; scene.add(STARS);
 }
-// 별과 링크 밑의 어두운 테두리: 바탕을 곱해서 누르므로 검은 바탕에서는 보이지 않고 밝은 성운 위에서만 별과 줄기가 도드라진다.
-// 겹친 테두리가 곱으로 쌓여 검은 구멍이 되지 않게, 반 해상도 가림막에 최댓값으로 그린 뒤 한 번만 곱한다
-const shadeScene = new THREE.Scene();
-const darken = (vs, fs, uniforms) => new THREE.ShaderMaterial({ vertexShader: shader(vs), fragmentShader: shader(fs), uniforms, transparent: true, depthWrite: false, depthTest: false,
-  blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation });
-const shadeMat = darken("vs-shade", "fs-shade", { uVol: { value: null }, uPx: { value: 500 }, uPr: { value: 1 }, uMorph: { value: morph } });
-{ const S = new THREE.Points(starGeo, shadeMat); S.frustumCulled = false; shadeScene.add(S); }
 // 링크: 가는 빛의 줄기(굽은 선 8마디)와 그 위를 흐르는 빛 입자 2개. 빛은 인용된 노트에서 인용한 노트로 흐른다
 const SEG = 8, NL = LINKS.length;
 const linkVis = new Float32Array(NL).fill(1), linkVisT = new Float32Array(NL).fill(1);
 const lineMat = additive("vs-line", "fs-line", { uMorph: { value: morph }, uBase: { value: (RM ? 0.16 : 0.1) * Math.min(1, Math.sqrt(400 / Math.max(1, LINKS.length))) } });
 const flowMat = additive("vs-flow", "fs-flow", { uTime: { value: 0 }, uPx: { value: 500 }, uBase: { value: 0.55 }, uMorph: { value: morph }, uView: { value: new THREE.Vector2(1, 1) } });
-const LSHADE_OFF = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]], lshadeMats = [];
 const lineVisA = new Float32Array(NL * SEG * 2).fill(1), flowVisA = new Float32Array(NL * 2).fill(1);
 const lineGeo = new THREE.BufferGeometry(), flowGeo = new THREE.BufferGeometry();
 {
@@ -832,10 +794,6 @@ const lineGeo = new THREE.BufferGeometry(), flowGeo = new THREE.BufferGeometry()
   });
   attr(lineGeo, "position", p0, 3); attr(lineGeo, "aP1", p1, 3); attr(lineGeo, "aColor", lc, 3); attr(lineGeo, "aVis", lineVisA, 1);
   const LINES = new THREE.LineSegments(lineGeo, lineMat); LINES.frustumCulled = false; scene.add(LINES);
-  for (const [dx, dy] of LSHADE_OFF) {
-    const m = darken("vs-lshade", "fs-lshade", { uMorph: { value: morph }, uOff: { value: new THREE.Vector2() }, uK: { value: 0.45 } }); m.userData.off = [dx, dy];
-    const L = new THREE.LineSegments(lineGeo, m); L.frustumCulled = false; shadeScene.add(L); lshadeMats.push(m);
-  }
   attr(flowGeo, "position", new Float32Array(NL * 6), 3);
   [["aA0", F.A0, 3], ["aB0", F.B0, 3], ["aC0", F.C0, 3], ["aA1", F.A1, 3], ["aB1", F.B1, 3], ["aC1", F.C1, 3], ["aP", F.P, 2], ["aColor", F.CO, 3], ["aVis", flowVisA, 1]].forEach(([k, d, s]) => attr(flowGeo, k, d, s));
   const FLOWS = new THREE.Points(flowGeo, flowMat); FLOWS.frustumCulled = false; FLOWS.visible = !RM; scene.add(FLOWS);
@@ -1335,7 +1293,7 @@ function resize() {
   drawW = Math.max(2, Math.round(W * PR)); drawH = Math.max(2, Math.round(H * PR));
   RT.scene.setSize(drawW, drawH); RT.vol.setSize(Math.max(2, Math.round(drawW * TIERS[tier].vol)), Math.max(2, Math.round(drawH * TIERS[tier].vol)));
   const hw = Math.max(2, drawW >> 1), hh = Math.max(2, drawH >> 1);
-  RT.bright.setSize(hw, hh); RT.shade.setSize(hw, hh); RT.a.setSize(hw >> 1, hh >> 1); RT.b.setSize(hw >> 1, hh >> 1); RT.c.setSize(hw >> 2, hh >> 2); RT.d.setSize(hw >> 2, hh >> 2);
+  RT.bright.setSize(hw, hh); RT.a.setSize(hw >> 1, hh >> 1); RT.b.setSize(hw >> 1, hh >> 1); RT.c.setSize(hw >> 2, hh >> 2); RT.d.setSize(hw >> 2, hh >> 2);
   camera.aspect = W / H; applyOffset();
   wcache.clear(); measureChrome(); labelsDirty = true;
 }
@@ -1358,13 +1316,9 @@ function render() {
   renderer.setRenderTarget(RT.scene); renderer.render(bgScene, camera);
   M.comp.uniforms.uVol.value = RT.vol.texture; M.comp.uniforms.uTexel.value.set(1 / RT.vol.width, 1 / RT.vol.height); pass(M.comp, RT.scene);
   const su = starMat.uniforms; su.uVol.value = RT.vol.texture; su.uPx.value = pxs; su.uTime.value = ambT; su.uMorph.value = morph;
-  const hu = shadeMat.uniforms; hu.uVol.value = RT.vol.texture; hu.uPx.value = pxs * RT.shade.height / drawH; hu.uPr.value = PR * RT.shade.height / drawH; hu.uMorph.value = morph;
-  for (const m of lshadeMats) { m.uniforms.uMorph.value = morph; m.uniforms.uOff.value.set(m.userData.off[0] * 2 / RT.shade.width, m.userData.off[1] * 2 / RT.shade.height); }
   lineMat.uniforms.uMorph.value = morph;
   const fu = flowMat.uniforms; fu.uTime.value = ambT; fu.uPx.value = pxs; fu.uMorph.value = morph; fu.uView.value.set(drawW, drawH);
   dustMat.uniforms.uCam.value.copy(camera.position); dustMat.uniforms.uPx.value = pxs;
-  renderer.setRenderTarget(RT.shade); renderer.clear(true, false, false); renderer.render(shadeScene, camera);
-  M.shadeApply.uniforms.uMask.value = RT.shade.texture; pass(M.shadeApply, RT.scene);
   renderer.setRenderTarget(RT.scene); renderer.render(scene, camera);
   M.bright.uniforms.uTex.value = RT.scene.texture; M.bright.uniforms.uTexel.value.set(1 / drawW, 1 / drawH); pass(M.bright, RT.bright);
   const bl = M.blur.uniforms;
@@ -1383,7 +1337,7 @@ function render() {
 let last = performance.now(), ema = 16.7, slow = 0, frames = 0;
 function step(now, dt) {
   if (!RM) ambT += dt;
-  adaptRate = frames < 3 ? 1 : 1 - Math.exp(-dt * 10); adaptRateDown = frames < 3 ? 1 : 1 - Math.exp(-dt * 1.4);
+  adaptRate = frames < 3 ? 1 : 1 - Math.exp(-dt * 5); adaptRateDown = frames < 3 ? 1 : 1 - Math.exp(-dt * 1.4);
   stepMorph(now);
   const kw = RM ? 1 : 1 - Math.exp(-dt * 5);
   winCur.x += (winT.x - winCur.x) * kw; winCur.y += (winT.y - winCur.y) * kw; winCur.z += (winT.z - winCur.z) * kw; winCur.w += (winT.w - winCur.w) * kw;
