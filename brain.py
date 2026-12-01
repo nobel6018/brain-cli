@@ -1534,7 +1534,8 @@ def start_scan() -> None:
         pass
     stamp_p.parent.mkdir(parents=True, exist_ok=True)
     stamp_p.write_text(str(time.time()), encoding="utf-8")
-    kw = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+    # DETACHED_PROCESS는 콘솔이 없어서 자식(uv의 python, git)마다 새 터미널 창이 떴다.
+    kw = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
           else {"start_new_session": True})
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "review", "--scan"], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **kw)
