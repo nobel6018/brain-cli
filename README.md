@@ -37,7 +37,9 @@ uv run --script ~/brain-cli/brain.py setup
 | `visualize [--vault 이름]` | 노트 우주 HTML을 만들어 브라우저로 엶. 별을 누르면 본문 |
 | `review [--scan\|--done <id...>\|--reject <id...>\|--enable\|--disable]` | 후보 제안. 인자 없이는 대기 후보 JSON |
 | `repo list`, `repo set <owner/name> <경로>`, `repo migrate [--write]` | Source 노트가 가리키는 repo와 이 컴퓨터의 클론 위치, 직접 지정, 옛 경로 형식을 이름으로 바꾸기 |
-| `update [--yes]` | 이 도구 갱신. 받을 커밋을 먼저 보여 줌 |
+| `update [--check\|--enable\|--disable]` | 이 도구를 지금 갱신. `--check`는 받을 커밋만 보여 줌, `--enable`/`--disable`은 자동 갱신 켜고 끄기 |
+
+인자 없이 `brain`만 치면 이 목록을 보여 줍니다.
 
 ## vault 설정 `.brain/config.json`
 
@@ -74,8 +76,8 @@ Source 노트의 `repo`는 원격 이름 `owner/name`(예: `example-org/api`)입
 
 | 훅 | 동작 |
 |---|---|
-| SessionStart | 로컬 변경 커밋, 받기, 합치기, 올리기. 미해결 충돌과 대기 후보를 Claude에게 알림 |
-| UserPromptSubmit | 마지막 확인 뒤 5분이 지났고 작업 트리가 깨끗할 때만 fast-forward로 받기. 대기 후보 수가 바뀌었으면 알림 |
+| SessionStart | 로컬 변경 커밋, 받기, 합치기, 올리기. 도구 갱신. 미해결 충돌과, 조건이 찬 대기 후보를 Claude에게 알림 |
+| UserPromptSubmit | 마지막 확인 뒤 5분이 지났고 작업 트리가 깨끗할 때만 fast-forward로 받기. 도구는 1시간에 한 번 갱신. 조건이 찬 대기 후보를 알림 |
 | Stop | 바뀐 게 있으면 목차 갱신, 커밋, 합치기, 올리기. 없으면 네트워크를 쓰지 않음 |
 
 push가 거절되면(동시에 올림) 다시 받아 합치고 3번까지 올립니다.
@@ -89,7 +91,8 @@ push가 거절되면(동시에 올림) 다시 받아 합치고 3번까지 올립
 | 머지 | `origin: repo` Source 노트가 가리키는 repo. `git fetch` 뒤 원격 기본 브랜치(`origin/HEAD`)와 비교하므로 로컬에서 pull하지 않아도 잡습니다 | 갱신(문서가 바뀜), 옮김, 삭제, 새 문서(마지막으로 연결한 뒤 `docs/`에 생긴 문서). 커밋 제목의 `(#123)`으로 PR 번호를 붙입니다 |
 | 조용해진 대화 | `~/.claude/projects/*/*.jsonl` 중 30분 동안 바뀌지 않은 기록. 사용자와 Claude의 글만 읽고 도구 입력과 결과, subagent 기록은 읽지 않습니다 | 결정, 사실. 대화 중에 바뀐 결정은 마지막 결론만 띄우고 바뀌기 전 결론을 한 줄 붙입니다 |
 
-- 훅은 캐시만 읽어 `[brain] 브레인 후보 3개 대기 (개발 1, 대화 2). /brain review` 한 줄을 띄웁니다. 같은 세션에는 후보 수가 바뀔 때만 다시 띄웁니다
+- 훅은 캐시만 읽고, 조건이 찼을 때만 Claude에게 후보를 보여 주라고 알립니다. Claude는 사용자 요청을 먼저 끝낸 뒤 답변 끝에 후보 표를 보여 주고 기록할지 묻습니다. `/brain review`를 직접 부르지 않아도 됩니다
+- 띄우는 조건: 후보가 5개 이상 쌓였거나, 가장 오래된 후보가 4시간 기다렸을 때. 한 번 띄우면 4시간 동안은 어느 세션에도 다시 띄우지 않습니다(그 사이 5개가 더 쌓이면 띄움). `review.json`의 `surface_count`, `surface_age_hours`, `surface_gap_hours`로 바꿉니다
 - fetch와 초안은 5분에 한 번 분리된 `review --scan` 프로세스가 합니다. 훅 시간이 늘지 않습니다
 - 초안은 `claude -p --model haiku --safe-mode --no-session-persistence --tools ""` 입니다. 훅, 플러그인, CLAUDE.md 없이 돌고 대화 기록을 남기지 않습니다. 한 번에 기록 5개까지, 세션이 이어지면 새로 붙은 부분과 지난 후보만 다시 넣습니다
 - 처음 돈 시각(`~/.config/brain/review.json`의 `since`) 뒤의 대화만 읽습니다. 켜자마자 옛 기록을 한꺼번에 읽지 않습니다
@@ -124,9 +127,13 @@ push가 거절되면(동시에 올림) 다시 받아 합치고 3번까지 올립
 
 three.js, marked, DOMPurify, Pretendard 글꼴을 처음 한 번 jsDelivr에서 받아 캐시(`~/.cache/brain/vendor`, Windows는 `%LOCALAPPDATA%\brain\vendor`)에 둡니다. 버전과 SHA-256이 코드에 고정돼 있어 다른 파일은 쓰지 않습니다. 그 뒤로는 오프라인에서도 열립니다. HTML은 임시 폴더에 매번 새로 만들고 글꼴은 통째로 넣습니다(약 2.7MB). 쓰인 글자만 남기는 부분 집합은 만들 때마다 2.5초가 더 들고 검색창에 새로 친 글자가 다른 글꼴로 보여서 쓰지 않습니다.
 
-## 업데이트를 자동으로 하지 않는 이유
+## 업데이트
 
-훅이 세션마다 이 도구를 실행합니다. 자동으로 받으면 이 저장소에 push된 코드가 다음 세션에 모든 사용자 컴퓨터에서 바로 실행됩니다. `brain update`로 바뀔 커밋을 보고 직접 받습니다.
+도구는 스스로 갱신합니다. SessionStart 훅마다, 대화 중에는 1시간에 한 번 원격을 보고 새 커밋이 있으면 fast-forward로 받습니다. 받으면 `[brain] 도구 갱신 (N개 커밋): ...` 한 줄이 뜹니다. 바로 받으려면 `brain update`.
+
+- 이 컴퓨터에서 도구를 고치고 있으면(고친 파일이나 push 안 한 커밋) 받지 않습니다. 개발 중인 작업을 덮지 않습니다
+- 스킬(`skill/brain`)도 이 저장소에 있어서 같이 갱신됩니다
+- 주의: 이 저장소에 push된 코드는 다음 세션에 모든 사용자 컴퓨터에서 바로 실행됩니다. 받기 전에 직접 보려면 `brain update --disable`로 끄고 `brain update --check`, `brain update`로 받습니다
 
 ## 라이선스
 

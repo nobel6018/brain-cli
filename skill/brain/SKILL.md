@@ -1,6 +1,6 @@
 ---
 name: brain
-description: 여러 vault(개인, 회사, 가족 등)로 나뉜 마크다운 지식 저장소를 찾고 기록한다. "브레인에서 찾아줘", "예전에 뭐라고 결정했지", "이거 브레인에 남겨줘", "결정 기록해줘", repo 문서를 브레인에 연결해 달라는 요청, 브레인 그래프를 보여 달라는 요청, 훅이 알린 브레인 후보 확인(/brain review)에 쓴다. 프로젝트 맥락이 필요한 작업을 시작할 때 먼저 찾아보는 데도 쓴다. 인자: ask, capture, ingest, review, resolve, lint, visualize.
+description: 여러 vault(개인, 회사, 가족 등)로 나뉜 마크다운 지식 저장소를 찾고 기록한다. "브레인에서 찾아줘", "예전에 뭐라고 결정했지", "이거 브레인에 남겨줘", "결정 기록해줘", repo 문서를 브레인에 연결해 달라는 요청, 브레인 그래프를 보여 달라는 요청, 훅이 알린 브레인 후보 확인(/brain review)에 쓴다. 프로젝트 맥락이 필요한 작업을 시작할 때 먼저 찾아보는 데도 쓴다. 도구 갱신(/brain update)에도 쓴다. 인자: ask, capture, ingest, review, resolve, lint, visualize, update, help.
 ---
 
 # brain
@@ -10,6 +10,24 @@ description: 여러 vault(개인, 회사, 가족 등)로 나뉜 마크다운 지
 CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (아래에서 `brain`).
 
 먼저 `brain vault list`로 이 컴퓨터의 vault 이름, 경로, 담는 범위(scope)를 확인한다.
+
+## 명령 목록
+
+`/brain`을 인자 없이 부르거나 `/brain help`면 vault 목록 한 줄과 함께 아래 표를 그대로 보여 주고, 무엇을 할지 묻는다. 대기 후보가 있으면(`brain review`의 후보 수) 표 아래에 "후보 N개 대기 중, /brain review" 한 줄을 붙인다.
+
+| 명령 | 하는 일 |
+|---|---|
+| `/brain <질문>` 또는 `/brain ask <질문>` | 브레인에서 찾아 근거 노트와 함께 답 |
+| `/brain capture <내용>` | 결정, 사실을 노트로 기록 (표로 보여 주고 확인받은 뒤) |
+| `/brain ingest <repo>` | repo의 docs와 README를 Source 노트로 연결 |
+| `/brain review` | 쌓인 후보를 표로 보고 골라서 기록 |
+| `/brain resolve` | 동기화 충돌 정리 |
+| `/brain lint` | 노트 형식, 깨진 링크, 충돌 검사 |
+| `/brain visualize` | 노트 그래프를 3D로 열기 |
+| `/brain update` | 도구 지금 갱신 (평소엔 자동) |
+| `/brain help` | 이 목록 |
+
+인자가 표의 명령이 아니면 ask로 본다.
 
 ## ask: 찾기
 
@@ -42,16 +60,16 @@ CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (�
 
 ## review: 후보 확인
 
-훅이 `[brain] 브레인 후보 N개 대기 (개발 n, 대화 n). /brain review`를 띄웠거나 사용자가 /brain review를 부르면 이 절차를 따른다. 후보는 원격 기본 브랜치에 머지된 docs 변경(개발)과 30분 동안 조용해진 대화(대화)에서 자동으로 만든 초안이다. 확인받기 전에는 아무것도 쓰지 않는다.
+훅이 `[brain] 브레인 후보 N개 대기 (...). ... review 절차로 후보 표를 보여 주고 기록할지 물어본다`를 띄웠거나 사용자가 /brain review를 부르면 이 절차를 따른다. 훅이 띄운 경우에는 사용자 요청을 먼저 끝내고 같은 답변 끝에 "브레인 후보" 절로 짧게 붙인다. 하던 작업을 멈추고 묻지 않는다. 훅은 후보가 쌓였거나 오래 기다렸을 때만 띄우므로 사용자가 /brain review를 기억할 필요가 없다. 후보는 원격 기본 브랜치에 머지된 docs 변경(개발)과 30분 동안 조용해진 대화(대화)에서 자동으로 만든 초안이다. 확인받기 전에는 아무것도 쓰지 않는다.
 
 1. `brain review`로 대기 후보 JSON을 받는다. `errors`가 있으면 한 줄로 알린다
 2. 같은 대상이 vault에 있는지 INDEX.md와 rg로 확인해 행마다 "새로" 또는 "고침: <노트>"를 붙인다
 3. vault별 표로 보여 준다
 
-   | 종류 | 제목 | vault | description | 출처 | 새로/고침 |
-   |---|---|---|---|---|---|
+   | # | 종류 | 제목 | vault | description | 출처 | 새로/고침 |
+   |---|---|---|---|---|---|---|
 
-   종류는 `label`(갱신, 옮김, 삭제, 새 문서, 결정, 사실). 출처는 개발 후보면 `repo`의 `path`와 `prs`, 대화 후보면 `started`와 `first` 앞부분. `before`가 있으면 그 행 아래에 "바뀌기 전: <before>" 한 줄을 붙인다. vault가 `?`이면 scope로 제안하고 묻는다. 대화 후보의 근거가 더 필요하면 `transcript`에서 `quote`를 rg로 찾아 앞뒤를 읽는다
+   표 아래에 답하는 법을 한 줄로 적는다: "전부 기록은 '응', 일부는 번호(1 3), 빼려면 '2 빼고', 다시 띄우지 않으려면 '2 거절'". 종류는 `label`(갱신, 옮김, 삭제, 새 문서, 결정, 사실). 출처는 개발 후보면 `repo`의 `path`와 `prs`, 대화 후보면 `started`와 `first` 앞부분. `before`가 있으면 그 행 아래에 "바뀌기 전: <before>" 한 줄을 붙인다. vault가 `?`이면 scope로 제안하고 묻는다. 대화 후보의 근거가 더 필요하면 `transcript`에서 `quote`를 rg로 찾아 앞뒤를 읽는다
 4. 확인받은 것만 쓴다
    - 갱신: `git -C <repo> show <ref>:<path>`로 원격 문서를 읽고 Source 노트(`note`)의 요약과 `commit`(후보의 `commit`)을 고친다
    - 옮김: `path`를 `new_path`로 바꾸고 같은 방법으로 요약과 commit을 고친다. 삭제: 노트를 지울지 묻는다
@@ -69,6 +87,13 @@ CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (�
 1. 블록의 두 내용과 노트 나머지를 읽고 합친 안을 보여 준다. 서로 모순이면 어느 쪽을 택할지 묻는다(Decision이면 날짜가 늦은 쪽, 명시적으로 번복한 쪽, owner 순으로 제안)
 2. 확인받으면 블록을 합친 내용으로 바꾼다. frontmatter 블록이면 frontmatter 값을 고치고 블록을 지운다
 3. `brain lint`로 미해결 충돌이 없는지 확인한다
+
+## update: 도구 갱신
+
+도구와 이 스킬은 훅이 자동으로 갱신한다(세션 시작마다, 대화 중 1시간마다). `[brain] 도구 갱신 (N개 커밋): ...`이 뜨면 사용자에게 한 줄로 알린다.
+
+- `/brain update`: `brain update`를 실행하고 결과를 한 줄로 전한다. "갱신하지 않음: 이 컴퓨터에서 고친 파일이 있음" 같은 이유가 나오면 그대로 전하고, 고친 내용을 버리지 않는다
+- 받을 커밋만 보려면 `brain update --check`, 자동 갱신을 끄고 켜려면 `brain update --disable`, `--enable`
 
 ## visualize
 

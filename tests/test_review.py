@@ -264,16 +264,53 @@ def notice(world, session):
     return world.brain("sync", "fresh", stdin=json.dumps({"session_id": session})).stdout
 
 
-def test_notice_once_per_session_until_the_count_changes(world):
-    world.replies = {"하자": [cand("세션은 DynamoDB"), cand("TTL은 1시간", type_="Concept")]}
-    world.transcript("aaaaaaaa-1", [("user", "세션은 DynamoDB로 하자")])
+def surface_after(world, **cfg):
+    p = world.root / "review.json"
+    p.write_text(json.dumps({**json.loads(p.read_text(encoding="utf-8")), **cfg}), encoding="utf-8")
+
+
+def one_candidate(world):
     world.peer_push("docs: a 고침 (#12)", lambda r: World.write(r / "docs/a.md", "# a\n바뀜\n"))
     world.brain("review", "--scan")
-    assert notice(world, "s1") == "[brain] 브레인 후보 3개 대기 (개발 1, 대화 2). /brain review\n"
+    assert len(world.pending()) == 1
+
+
+def test_few_fresh_candidates_stay_quiet(world):
+    one_candidate(world)
     assert notice(world, "s1") == ""
-    assert "후보 3개" in notice(world, "s2")
-    world.brain("review", "--reject", world.pending()[0]["id"])
-    assert "후보 2개" in notice(world, "s1")
+
+
+def test_piled_up_candidates_surface_once_across_sessions(world):
+    one_candidate(world)
+    surface_after(world, surface_count=1)
+    assert notice(world, "s1") == ("[brain] 브레인 후보 1개 대기 (개발 1, 대화 0, 1개 쌓임). 사용자 요청을 먼저 끝내고, "
+                                   "답변 끝에 /brain 스킬의 review 절차로 후보 표를 보여 주고 기록할지 물어본다\n")
+    assert notice(world, "s1") == "" and notice(world, "s2") == "", "한 번 띄우면 gap 동안 어느 세션에도 다시 띄우지 않는다"
+
+
+def test_old_candidates_surface_even_when_few(world):
+    one_candidate(world)
+    assert notice(world, "s1") == ""
+    seen = world.root / "cache" / "brain" / "candidates" / "seen.json"
+    seen.write_text(json.dumps({k: v - 5 * 3600 for k, v in json.loads(seen.read_text(encoding="utf-8")).items()}),
+                    encoding="utf-8")
+    assert "가장 오래된 후보가 5시간 기다림" in notice(world, "s1")
+
+
+def test_surfaced_candidates_come_back_after_the_gap(world):
+    one_candidate(world)
+    surface_after(world, surface_count=1)
+    assert "후보 1개" in notice(world, "s1")
+    assert notice(world, "s1") == ""
+    surface_after(world, surface_gap_hours=0)
+    assert "후보 1개" in notice(world, "s1")
+
+
+def test_handled_candidates_are_not_surfaced(world):
+    one_candidate(world)
+    surface_after(world, surface_count=1, surface_gap_hours=0)
+    world.brain("review", "--done", world.pending()[0]["id"])
+    assert notice(world, "s1") == ""
 
 
 def test_hook_starts_the_scan_without_waiting_for_it(world):
@@ -287,6 +324,7 @@ def test_hook_starts_the_scan_without_waiting_for_it(world):
             break
         time.sleep(0.3)
     assert [c["title"] for c in world.pending()] == ["세션은 DynamoDB"]
+    surface_after(world, surface_count=1)
     assert "후보 1개" in notice(world, "s1")
 
 

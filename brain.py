@@ -11,7 +11,7 @@ vault 자체 설정(담는 범위, 팀 여부, Teams 웹훅, 구성원)은 각 v
 검색 엔진은 두지 않는다. Claude가 INDEX.md를 먼저 읽고 grep으로 찾는다.
 2026-11-24 실측: 노트 58개, 질의 10개에서 grep 10/10, 벡터 검색(e5-large) 6/8.
 
-명령: setup, vault, sync, index, search(초성), lint, conflicts, visualize, review, repo. 사용법은 README.md 참고.
+명령: setup, vault, sync, index, search(초성), lint, conflicts, visualize, review, repo, update. 사용법은 README.md 참고.
 """
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ import yaml
 
 HOME = Path.home()
 TOOL_DIR = Path(__file__).resolve().parent
+SELF_REPO = Path(os.environ.get("BRAIN_SELF_REPO") or TOOL_DIR)  # 자동 갱신 대상. 테스트는 진짜 도구 저장소를 건드리지 않게 바꾼다
 REGISTRY = Path(os.environ.get("BRAIN_VAULTS") or HOME / ".config" / "brain" / "vaults.json")
 TYPES = ["Project", "Decision", "Concept", "Person", "Org", "Source", "Journal"]
 FOLDERS = {"Project": "projects", "Decision": "decisions", "Concept": "concepts", "Person": "people",
@@ -753,9 +754,9 @@ def cmd_sync(args) -> int:
     """훅에서 돌기 때문에 실패해도 세션을 막지 않는다. 문제와 충돌, 후보 알림만 한 줄씩 출력한다."""
     if os.environ.get("BRAIN_DRAFTING"):
         return 0  # 후보 초안을 만드는 claude -p 안에서는 아무것도 하지 않는다
-    lines = sync_all(POLICIES[args.direction], FRESH_SECONDS)
+    lines = sync_all(POLICIES[args.direction], FRESH_SECONDS) + [auto_update(args.direction)]
     if args.direction in ("fresh", "pull"):
-        lines.append(review_notice(hook_session()))
+        lines.append(review_notice())
     for line in filter(None, lines):
         print(f"[brain] {line}")
     return 0
@@ -1090,7 +1091,8 @@ VENDOR = {  # 한 번 받아 캐시에 두고, 그 뒤로는 네트워크 없이
 
 
 def cache_root() -> Path:
-    base = os.environ.get("LOCALAPPDATA") if os.name == "nt" else os.environ.get("XDG_CACHE_HOME")
+    # XDG_CACHE_HOME을 직접 준 경우(테스트)는 Windows에서도 따른다. 안 그러면 테스트가 진짜 후보 캐시를 고친다
+    base = os.environ.get("XDG_CACHE_HOME") or (os.environ.get("LOCALAPPDATA") if os.name == "nt" else None)
     return Path(base or HOME / ".cache") / "brain"
 
 
@@ -1172,7 +1174,10 @@ def cmd_visualize(args) -> int:
 #   drafts.jsonl 초안 호출마다 한 줄(토큰, 비용)
 
 REVIEW_CFG = REGISTRY.parent / "review.json"
-REVIEW_DEFAULTS = {"enabled": True, "quiet_minutes": 30, "drafts_per_scan": 5, "model": "haiku"}
+REVIEW_DEFAULTS = {"enabled": True, "quiet_minutes": 30, "drafts_per_scan": 5, "model": "haiku",
+                   # 후보를 세션에 띄우는 조건: 이만큼 쌓였거나, 가장 오래된 후보가 이만큼 기다렸을 때.
+                   # 한 번 띄우면 gap 동안은 어느 세션에도 다시 띄우지 않는다(그 사이 count만큼 더 쌓이면 띄운다)
+                   "surface_count": 5, "surface_age_hours": 4, "surface_gap_hours": 4}
 SCAN_EVERY = 300
 REPO_FETCH_SECONDS = 300
 SCAN_LOCK_STALE = 3600
@@ -1541,32 +1546,42 @@ def start_scan() -> None:
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **kw)
 
 
-def hook_session() -> str:
-    if sys.stdin.isatty():
-        return ""
-    try:
-        return str(json.loads(sys.stdin.read() or "{}").get("session_id") or "")
-    except ValueError:
-        return ""
+def surface_due(items: list[dict], cfg: dict, now: float) -> str | None:
+    """후보를 지금 세션에 띄울지 정한다. 띄울 이유를 돌려주고, 아니면 None."""
+    seen_p, shown_p = cand_dir() / "seen.json", cand_dir() / "surfaced.json"
+    seen = {c["id"]: read_json(seen_p, {}).get(c["id"], now) for c in items}  # 처음 본 시각. 대기에서 빠진 후보는 잊는다
+    write_json(seen_p, seen)
+    if not items:
+        return None
+    shown = read_json(shown_p, {})
+    if now - shown.get("at", 0) < cfg["surface_gap_hours"] * 3600 and len(items) < shown.get("count", 0) + cfg["surface_count"]:
+        return None
+    waited = (now - min(seen.values())) / 3600
+    if len(items) >= cfg["surface_count"]:
+        why = f"{len(items)}개 쌓임"
+    elif waited >= cfg["surface_age_hours"]:
+        why = f"가장 오래된 후보가 {waited:.0f}시간 기다림"
+    else:
+        return None
+    write_json(shown_p, {"at": now, "count": len(items)})
+    return why
 
 
-def review_notice(session: str) -> str | None:
-    if not read_registry() or not review_cfg()["enabled"]:
+def review_notice() -> str | None:
+    """조건이 찼을 때만 Claude에게 후보를 보여 주라고 알린다. 사용자가 /brain review를 직접 부르지 않아도 되게."""
+    if not read_registry():
+        return None
+    cfg = review_cfg()
+    if not cfg["enabled"]:
         return None
     start_scan()
     items = pending()
-    dev = sum(c["source"] == "repo" for c in items)
-    if session:  # 같은 세션에는 후보 수가 바뀔 때만 다시 알린다
-        p = cand_dir() / "notified.json"
-        seen = read_json(p, {})
-        if seen.get(session) == [dev, len(items) - dev]:
-            return None
-        seen.pop(session, None)
-        seen[session] = [dev, len(items) - dev]
-        write_json(p, dict(list(seen.items())[-200:]))
-    if not items:
+    why = surface_due(items, cfg, time.time())
+    if not why:
         return None
-    return f"브레인 후보 {len(items)}개 대기 (개발 {dev}, 대화 {len(items) - dev}). /brain review"
+    dev = sum(c["source"] == "repo" for c in items)
+    return (f"브레인 후보 {len(items)}개 대기 (개발 {dev}, 대화 {len(items) - dev}, {why}). "
+            "사용자 요청을 먼저 끝내고, 답변 끝에 /brain 스킬의 review 절차로 후보 표를 보여 주고 기록할지 물어본다")
 
 
 def review_list() -> dict:
@@ -1682,23 +1697,82 @@ def ensure_hooks(log) -> None:
     log("훅: " + (f"{', '.join(added)} 추가 (백업 settings.json.bak-brain)" if added else "등록됨"))
 
 
+UPDATE_CFG = REGISTRY.parent / "update.json"
+SELF_UPDATE_EVERY = {"pull": 0, "fresh": 3600}  # 세션 시작마다, 대화 중에는 1시간에 한 번 원격을 본다. Stop에서는 보지 않는다
+
+
+def auto_update_on() -> bool:
+    return read_json(UPDATE_CFG, {}).get("auto", True)
+
+
+def self_update(timeout: float) -> tuple[str, str]:
+    """도구 저장소를 원격으로 fast-forward한다. 이 컴퓨터에서 고친 파일이나 push 안 한 커밋이 있으면 받지 않는다.
+    (updated, 받은 커밋 oneline) 또는 (skipped, 이유)."""
+    repo = SELF_REPO
+    if not (repo / ".git").exists() or not has_upstream(repo):
+        return "skipped", "git 클론이 아니거나 추적하는 원격 브랜치가 없음"
+    if dirty(repo):
+        return "skipped", "이 컴퓨터에서 고친 파일이 있음"
+    err = fetch(repo, timeout)
+    if err:
+        return "skipped", f"fetch 실패 ({err})"
+    ahead, behind = counts(repo)
+    if ahead:
+        return "skipped", f"push 안 한 커밋 {ahead}개가 있음"
+    if not behind:
+        return "skipped", "최신"
+    log = git(repo, "log", "--oneline", "--reverse", "HEAD..@{u}").stdout.strip()
+    r = git(repo, "merge", "-q", "--ff-only", "@{u}")
+    if r.returncode:
+        return "skipped", f"갱신 실패 ({first_line(r.stderr)})"
+    return "updated", log
+
+
+def updated_line(log: str) -> str:
+    subjects = [line.split(" ", 1)[-1] for line in log.splitlines()]
+    more = f" 외 {len(subjects) - 3}개" if len(subjects) > 3 else ""
+    return f"도구 갱신 ({len(subjects)}개 커밋): " + "; ".join(subjects[:3]) + more
+
+
+def auto_update(direction: str) -> str | None:
+    """훅에서 도구를 갱신한다. 받았을 때만 한 줄을 남기고, 못 받은 이유는 조용히 넘긴다(다음 훅에서 다시 본다)."""
+    every = SELF_UPDATE_EVERY.get(direction)
+    if every is None or not auto_update_on() or not (SELF_REPO / ".git").exists():
+        return None
+    try:
+        if time.time() - float(stamp(SELF_REPO).read_text(encoding="utf-8")) < every:
+            return None
+    except (OSError, ValueError):
+        pass
+    try:
+        state, info = self_update(timeout=8 if direction == "pull" else 5)
+    except subprocess.TimeoutExpired:
+        return None
+    return updated_line(info) if state == "updated" else None
+
+
 def cmd_update(args) -> int:
-    """도구 저장소를 직접 갱신한다. 훅이 세션마다 이 코드를 실행하므로 자동으로는 받지 않는다."""
-    repo = TOOL_DIR
-    if fetch(repo):
-        print("fetch 실패")
-        return 1
-    log = git(repo, "log", "--oneline", "HEAD..@{u}").stdout.strip()
-    if not log:
-        print("최신입니다")
+    if args.enable or args.disable:
+        write_json(UPDATE_CFG, {**read_json(UPDATE_CFG, {}), "auto": bool(args.enable)})
+        print("자동 갱신 " + ("켬 (세션 시작마다, 대화 중 1시간마다)" if args.enable else "끔. brain update로 직접 받는다"))
         return 0
-    print("받을 변경:\n" + log)
-    if not args.yes:
-        print("적용하려면 brain update --yes")
-        return 0
-    r = git(repo, "merge", "--ff-only", "-q", "@{u}")
-    print("갱신 완료" if r.returncode == 0 else f"갱신 실패 {first_line(r.stderr)}")
-    return r.returncode
+    if args.check:
+        if not (SELF_REPO / ".git").exists() or not has_upstream(SELF_REPO):
+            print("git 클론이 아니거나 추적하는 원격 브랜치가 없음")
+            return 1
+        err = fetch(SELF_REPO)
+        if err:
+            print(f"fetch 실패 ({err})")
+            return 1
+        log = git(SELF_REPO, "log", "--oneline", "--reverse", "HEAD..@{u}").stdout.strip()
+        print("받을 변경:\n" + log if log else "최신입니다")
+    else:
+        state, info = self_update(timeout=20)
+        print(updated_line(info) if state == "updated" else ("최신입니다" if info == "최신" else f"갱신하지 않음: {info}"))
+        if state != "updated" and info != "최신":
+            return 1
+    print("자동 갱신: " + ("켬" if auto_update_on() else "끔"))
+    return 0
 
 
 def cmd_setup(args) -> int:
@@ -1719,8 +1793,8 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # Windows 콘솔 cp949 대비
     ap = argparse.ArgumentParser(prog="brain")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("sync")
+    sub = ap.add_subparsers(dest="cmd")
+    s = sub.add_parser("sync", help="훅이 부르는 동기화")
     s.add_argument("direction", choices=list(POLICIES))
     s.set_defaults(func=cmd_sync)
     s = sub.add_parser("vault", help="vault 목록과 추가")
@@ -1737,10 +1811,10 @@ def main() -> int:
     s.add_argument("--out")
     s.add_argument("--no-open", action="store_true")
     s.set_defaults(func=cmd_visualize)
-    sub.add_parser("index").set_defaults(func=cmd_index)
-    sub.add_parser("lint").set_defaults(func=cmd_lint)
-    sub.add_parser("conflicts").set_defaults(func=cmd_conflicts)
-    sub.add_parser("setup").set_defaults(func=cmd_setup)
+    sub.add_parser("index", help="INDEX.md 다시 생성").set_defaults(func=cmd_index)
+    sub.add_parser("lint", help="노트 형식, 깨진 링크, 미해결 충돌 검사").set_defaults(func=cmd_lint)
+    sub.add_parser("conflicts", help="미해결 충돌 목록").set_defaults(func=cmd_conflicts)
+    sub.add_parser("setup", help="vault clone, 스킬 연결, 훅 등록").set_defaults(func=cmd_setup)
     s = sub.add_parser("review", help="후보 제안: 대기 후보 JSON, --scan, --done/--reject <id...>")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--scan", action="store_true", help="머지된 docs 변경과 조용해진 대화에서 후보를 만든다")
@@ -1755,10 +1829,16 @@ def main() -> int:
     s.add_argument("path", nargs="?")
     s.add_argument("--write", action="store_true", help="migrate: 목록만 보이지 않고 노트를 고친다")
     s.set_defaults(func=cmd_repo)
-    s = sub.add_parser("update", help="도구 저장소 갱신 (변경 내용을 먼저 보여 줌)")
-    s.add_argument("--yes", action="store_true")
+    s = sub.add_parser("update", help="도구를 지금 갱신. --check는 받을 커밋만, --enable/--disable은 자동 갱신")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--check", action="store_true", help="받을 커밋만 보여 준다")
+    g.add_argument("--enable", action="store_true", help="자동 갱신 켜기 (기본)")
+    g.add_argument("--disable", action="store_true", help="자동 갱신 끄기")
     s.set_defaults(func=cmd_update)
     args = ap.parse_args()
+    if not args.cmd:
+        ap.print_help()
+        return 0
     if args.cmd == "vault" and args.action == "add" and not (args.name and args.remote):
         ap.error("brain vault add <이름> <원격 주소> [경로]")
     if args.cmd == "repo" and args.action == "set" and not (args.slug and args.path):
