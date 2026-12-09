@@ -7,7 +7,7 @@ description: 여러 vault(개인, 회사, 가족 등)로 나뉜 마크다운 지
 
 지식은 vault별 git 저장소의 마크다운에 있다. 검색 엔진은 없다. 목차(INDEX.md)와 grep으로 찾는다. 동기화는 훅이 한다.
 
-CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (아래에서 `brain`).
+CLI: `uv run --quiet --script "$(realpath ~/.claude/skills/brain)/../../brain.py" <명령>` (아래에서 `brain`). 링크를 먼저 풀어야 한다. Windows는 정션 뒤의 `..`를 글자 그대로 처리해 `~/.claude/brain.py`를 찾는다.
 
 먼저 `brain vault list`로 이 컴퓨터의 vault 이름, 경로, 담는 범위(scope)를 확인한다.
 
