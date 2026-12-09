@@ -51,6 +51,10 @@ CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
 FRESH_SECONDS = 300  # 프롬프트마다 도는 훅은 5분에 한 번만 네트워크를 쓴다
 JOURNAL_IN_INDEX = 10
 INDEX_TOKEN_LIMIT = 8000  # 넘으면 2단 목차로 나눌 때
+INDEX_DIR = ".brain/index"  # 2단 목차의 하위 목차
+OTHER_TOPIC = "기타"
+TYPE_SPLIT_TOKENS = 4000  # 주제 하위 목차가 이보다 크면 type 별로 나눈다
+OTHER_SHARE_LIMIT = 0.1  # 기타로 빠지는 노트가 이 비율을 넘으면 경고
 BODY_CHAR_LIMIT = 1500  # 약 1k 토큰
 DESC_CHAR_LIMIT = 80
 DESC_OVERLAP_LIMIT = 0.5  # 실제 노트 10개에서 중복은 0.51 이상, 중복 아님은 0.27 이하였다
@@ -265,11 +269,10 @@ class Links:
 
 # ---------- INDEX.md ----------
 
-def render_index(v: Vault, notes) -> str:
-    mine = [n for n in notes if n.repo == v.name]
-    lines = [f"# {v.name} 목차 (자동 생성, 고치지 않음. 번복된 결정과 오래된 일지는 빠짐, grep으로 찾음)", ""]
+def index_lines(notes) -> list[str]:
+    lines = []
     for t in TYPES:
-        group = [n for n in mine if n.type == t and not (t == "Decision" and n.fm.get("status") == "superseded")]
+        group = [n for n in notes if n.type == t and not (t == "Decision" and n.fm.get("status") == "superseded")]
         group.sort(key=lambda n: (str(n.fm.get("date") or ""), n.rel), reverse=t in ("Decision", "Journal"))
         if t == "Journal":
             group = group[:JOURNAL_IN_INDEX]
@@ -285,20 +288,101 @@ def render_index(v: Vault, notes) -> str:
             desc = f": {n.description}" if n.description else ""
             lines.append(f"- [{n.title}]({n.rel}){tag}{desc}")
         lines.append("")
-    rest = [n for n in mine if n.type not in TYPES]
+    rest = [n for n in notes if n.type not in TYPES]
     if rest:
         lines += ["## 기타", ""] + [f"- [{n.title}]({n.rel})" for n in rest] + [""]
-    return "\n".join(lines)
+    return lines
+
+
+def render_index(v: Vault, notes) -> str:
+    mine = [n for n in notes if n.repo == v.name]
+    head = f"# {v.name} 목차 (자동 생성, 고치지 않음. 번복된 결정과 오래된 일지는 빠짐, grep으로 찾음)"
+    return "\n".join([head, ""] + index_lines(mine))
+
+
+# 2단 목차: vault 설정 index.topics 가 있으면 INDEX.md 에는 주제 표와 Project 만 두고,
+# 주제별 목록은 .brain/index/ 에 둔다. .brain 은 노트로 읽지 않으므로 옛 도구도 건너뛴다
+
+def index_topics(v: Vault) -> list[dict]:
+    return [t for t in ((v.cfg.get("index") or {}).get("topics") or []) if t.get("name")]
+
+
+def note_topic(n: Note, topics: list[dict]) -> str:
+    """frontmatter topic 이 주제 이름이면 그것, 아니면 match 정규식이 처음 맞는 주제, 없으면 기타."""
+    want = str(n.fm.get("topic") or "").strip()
+    if any(t["name"] == want for t in topics):
+        return want
+    # 파일 이름과 repo 를 먼저 본다. 제목은 다른 프로젝트 이름을 곁들이는 일이 잦아 그다음에 본다
+    for hay in (f"{n.rel} {n.fm.get('repo') or ''}", " ".join([n.title, *map(str, n.fm.get("aliases") or [])])):
+        for t in topics:
+            if t.get("match") and re.search(t["match"], norm(hay), re.I):
+                return t["name"]
+    return OTHER_TOPIC
+
+
+def topic_slug(name: str) -> str:
+    return re.sub(r"[^0-9a-z]+", "-", name.lower()).strip("-") or "other"
+
+
+def sub_head(v: Vault, label: str) -> str:
+    return f"# {v.name} 목차: {label} (자동 생성, 고치지 않음. 링크 경로는 vault 기준)"
+
+
+def render_indexes(v: Vault, notes) -> dict[str, str]:
+    """vault 안 경로 -> 목차 내용. 주제 설정이 없으면 INDEX.md 하나."""
+    topics = index_topics(v)
+    if not topics:
+        return {"INDEX.md": render_index(v, notes)}
+    limit = int((v.cfg.get("index") or {}).get("split_by_type_tokens") or TYPE_SPLIT_TOKENS)
+    mine = [n for n in notes if n.repo == v.name]
+    groups: dict[str, list[Note]] = {}
+    for n in mine:
+        groups.setdefault(note_topic(n, topics), []).append(n)
+    scope = {t["name"]: t.get("desc", "") for t in topics} | {OTHER_TOPIC: "어느 주제 규칙에도 맞지 않은 노트"}
+    files, rows = {}, []
+    for name in [t["name"] for t in topics] + [OTHER_TOPIC]:
+        group = groups.get(name)
+        if not group:
+            continue
+        whole = index_lines(group)
+        if estimate_tokens("\n".join(whole)) <= limit:
+            rel = f"{INDEX_DIR}/{topic_slug(name)}.md"
+            files[rel] = "\n".join([sub_head(v, name), ""] + whole)
+            link = rel
+        else:  # 큰 주제는 type 별로 한 번 더 나눈다
+            parts = []
+            for t in TYPES:
+                body = index_lines([n for n in group if n.type == t])
+                if body:
+                    rel = f"{INDEX_DIR}/{topic_slug(name)}-{FOLDERS[t]}.md"
+                    files[rel] = "\n".join([sub_head(v, f"{name} {FOLDERS[t]}"), ""] + body)
+                    parts.append(f"{FOLDERS[t]} {rel}")
+            link = ", ".join(parts)
+        rows.append(f"| {name} | {len(group)} | {scope.get(name, '')} | {link} |")
+    top = [f"# {v.name} 목차 (자동 생성, 고치지 않음)", "",
+           "주제 표에서 질문에 맞는 하위 목차 1~2개를 골라 읽는다. 하위 목차의 노트 경로는 vault 기준이다. 못 찾으면 grep", "",
+           "## 주제", "", "| 주제 | 노트 | 범위 | 하위 목차 |", "|---|---|---|---|", *rows, ""]
+    top += index_lines([n for n in mine if n.type == "Project"])
+    files["INDEX.md"] = "\n".join(top)
+    return files
 
 
 def write_indexes(vs: list[Vault]) -> list[str]:
     notes = load_notes(vaults())
     changed = []
     for v in vs:
-        p = v.path / "INDEX.md"
-        text = render_index(v, notes)
-        if not p.exists() or p.read_text(encoding="utf-8") != text:
-            p.write_text(text, encoding="utf-8", newline="\n")
+        files = render_indexes(v, notes)
+        stale = [p for p in (v.path / INDEX_DIR).glob("*.md") if f"{INDEX_DIR}/{p.name}" not in files]
+        for p in stale:
+            p.unlink()
+        touched = bool(stale)
+        for rel, text in files.items():
+            p = v.path / rel
+            if not p.exists() or p.read_text(encoding="utf-8") != text:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text, encoding="utf-8", newline="\n")
+                touched = True
+        if touched:
             changed.append(v.name)
     return changed
 
@@ -384,7 +468,7 @@ def resolve_file(v: Vault, f: str, upstream: str) -> dict | None:
     repo = v.path
     base, ours, theirs = (show_stage(repo, s, f) for s in (1, 2, 3))  # rebase 중: 2=원격, 3=내 커밋
     target = repo / f
-    if f == "INDEX.md":
+    if f == "INDEX.md" or f.startswith(INDEX_DIR + "/"):
         target.write_text(ours or theirs or "", encoding="utf-8", newline="\n")  # 끝나고 다시 만든다
         return None
     if ours is None or theirs is None:  # 한쪽은 지우고 한쪽은 고침: 고친 쪽을 살린다
@@ -1057,9 +1141,22 @@ def cmd_lint(args) -> int:
             warns.append(f"{where}: {msg}")
         warns += [f"{where}: {w}" for w in format_warnings(n)]
     for v in vs:
-        tokens = estimate_tokens(render_index(v, notes))
-        if tokens > INDEX_TOKEN_LIMIT:
-            warns.append(f"{v.name}/INDEX.md: 약 {tokens}토큰, 2단 목차로 나눌 때")
+        topics = index_topics(v)
+        for rel, text in render_indexes(v, notes).items():
+            tokens = estimate_tokens(text)
+            if tokens > INDEX_TOKEN_LIMIT:
+                fix = "vault 설정 index.topics 로 2단 목차를 켤 때" if not topics else "주제 규칙을 더 나눌 때"
+                warns.append(f"{v.name}/{rel}: 약 {tokens}토큰, {fix}")
+        if topics:
+            names = {t["name"] for t in topics}
+            mine = [n for n in notes if n.repo == v.name]
+            for n in mine:
+                want = str(n.fm.get("topic") or "").strip()
+                if want and want not in names:
+                    warns.append(f"{n.id}: topic {want} 은 vault 설정 index.topics 에 없음 ({', '.join(sorted(names))})")
+            other = sum(note_topic(n, topics) == OTHER_TOPIC for n in mine)
+            if mine and other / len(mine) > OTHER_SHARE_LIMIT:
+                warns.append(f"{v.name}: 주제 없는 노트 {other}개({other * 100 // len(mine)}%), frontmatter topic 이나 주제 규칙(match)을 더하기")
     for label, items in (("오류", errors), ("경고", warns)):
         for it in items:
             print(f"[{label}] {it}")

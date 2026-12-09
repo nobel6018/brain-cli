@@ -351,3 +351,42 @@ def test_lint_is_quiet_when_first_body_line_adds_new_content(team):
 def test_lint_checks_the_line_under_a_heading_in_a_decision(team):
     team.write("A", "decisions/2026-11-30-e5.md", "---\ntitle: e5 채택\ntype: Decision\nstatus: active\ndate: 2026-11-30\ndescription: 다국어 임베딩 모델(1024차원)을 쓴다\n---\n\n## 결정\n다국어 임베딩 모델(1024차원)을 쓴다.\n")
     assert any("본문 첫 줄이 description을 되풀이함" in line for line in _lint_lines(team, "2026-11-30-e5"))
+
+
+def set_topics(team, who, topics, **extra):
+    p = team.root / who / ".brain" / "config.json"
+    cfg = json.loads(p.read_text(encoding="utf-8"))
+    cfg["index"] = {"topics": topics, **extra}
+    p.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+
+def test_two_level_index_puts_topic_lists_under_brain_dir(team):
+    set_topics(team, "A", [{"name": "cache", "desc": "캐시", "match": "cache|캐시"}])
+    team.write("A", "concepts/deploy.md", "---\ntitle: 배포\ntype: Concept\ndescription: 배포 순서\n---\n\n- 순서\n")
+    team.write("A", "concepts/pinned.md", "---\ntitle: 고정\ntype: Concept\ndescription: 주제 지정\ntopic: cache\n---\n\n- 지정\n")
+    team.brain("A", "index")
+    vault = team.root / "A"
+    top = (vault / "INDEX.md").read_text(encoding="utf-8")
+    cache = (vault / ".brain/index/cache.md").read_text(encoding="utf-8")
+    other = (vault / ".brain/index/other.md").read_text(encoding="utf-8")
+    assert "| cache | 2 | 캐시 | .brain/index/cache.md |" in top and NOTE not in top
+    assert NOTE in cache and "concepts/pinned.md" in cache and "concepts/deploy.md" in other
+    assert team.brain("A", "lint").returncode == 0
+
+
+def test_big_topic_is_split_by_type_and_stale_lists_are_removed(team):
+    set_topics(team, "A", [{"name": "cache", "match": "cache|redis"}], split_by_type_tokens=1)
+    team.brain("A", "index")
+    vault = team.root / "A"
+    top = (vault / "INDEX.md").read_text(encoding="utf-8")
+    assert "decisions .brain/index/cache-decisions.md" in top and (vault / ".brain/index/cache-concepts.md").exists()
+    set_topics(team, "A", [])
+    team.brain("A", "index")
+    assert not list((vault / ".brain/index").glob("*.md")) and NOTE in (vault / "INDEX.md").read_text(encoding="utf-8")
+
+
+def test_lint_warns_unknown_topic(team):
+    set_topics(team, "A", [{"name": "cache", "match": "cache|redis"}])
+    team.write("A", "concepts/x.md", "---\ntitle: 엑스\ntype: Concept\ndescription: 시험\ntopic: nope\n---\n\n- 시험\n")
+    r = team.brain("A", "lint")
+    assert "topic nope" in r.stdout and "주제 없는 노트" in r.stdout
