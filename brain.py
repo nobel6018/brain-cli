@@ -1581,7 +1581,7 @@ def review_notice() -> str | None:
         return None
     dev = sum(c["source"] == "repo" for c in items)
     return (f"브레인 후보 {len(items)}개 대기 (개발 {dev}, 대화 {len(items) - dev}, {why}). "
-            "사용자 요청을 먼저 끝내고, 답변 끝에 /brain 스킬의 review 절차로 후보 표를 보여 주고 기록할지 물어본다")
+            "사용자 요청을 먼저 끝내고, 답변 끝에 /brain 스킬의 review 절차로 후보를 처리한다 (Source 노트 갱신과 옮김은 바로 기록, 나머지는 표로 묻기)")
 
 
 def review_list() -> dict:
@@ -1806,7 +1806,7 @@ def main() -> int:
     s = sub.add_parser("search", help="초성 검색")
     s.add_argument("query", nargs="+")
     s.set_defaults(func=cmd_search)
-    s = sub.add_parser("visualize", help="그래프 HTML을 만들어 브라우저로 연다")
+    s = sub.add_parser("visualize", aliases=["visual"], help="그래프 HTML을 만들어 브라우저로 연다")
     s.add_argument("--vault")
     s.add_argument("--out")
     s.add_argument("--no-open", action="store_true")
