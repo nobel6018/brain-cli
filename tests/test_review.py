@@ -284,7 +284,7 @@ def test_piled_up_candidates_surface_once_across_sessions(world):
     one_candidate(world)
     surface_after(world, surface_count=1)
     assert notice(world, "s1") == ("[brain] 브레인 후보 1개 대기 (개발 1, 대화 0, 1개 쌓임). 사용자 요청을 먼저 끝내고, "
-                                   "답변 끝에 /brain 스킬의 review 절차로 후보를 처리한다 (머지된 문서 갱신은 바로 기록, 나머지는 표로 묻기)\n")
+                                   "답변 끝에 /brain 스킬의 review 절차로 후보를 처리한다 (Source 노트 갱신과 옮김은 바로 기록, 나머지는 표로 묻기)\n")
     assert notice(world, "s1") == "" and notice(world, "s2") == "", "한 번 띄우면 gap 동안 어느 세션에도 다시 띄우지 않는다"
 
 

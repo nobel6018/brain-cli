@@ -1581,7 +1581,7 @@ def review_notice() -> str | None:
         return None
     dev = sum(c["source"] == "repo" for c in items)
     return (f"브레인 후보 {len(items)}개 대기 (개발 {dev}, 대화 {len(items) - dev}, {why}). "
-            "사용자 요청을 먼저 끝내고, 답변 끝에 /brain 스킬의 review 절차로 후보를 처리한다 (머지된 문서 갱신은 바로 기록, 나머지는 표로 묻기)")
+            "사용자 요청을 먼저 끝내고, 답변 끝에 /brain 스킬의 review 절차로 후보를 처리한다 (Source 노트 갱신과 옮김은 바로 기록, 나머지는 표로 묻기)")
 
 
 def review_list() -> dict:
