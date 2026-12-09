@@ -2,7 +2,7 @@
 
 Claude Code에서 쓰는 마크다운 지식 저장소 도구입니다. 지식은 vault(git 저장소)마다 나눠 두고, 이 도구 하나로 찾고, 기록하고, 동기화하고, 그래프로 봅니다.
 
-- 검색 엔진이 없습니다. Claude가 vault마다 자동 생성되는 `INDEX.md` 목차를 읽고 `rg`로 찾습니다
+- 검색 엔진이 없습니다. Claude가 vault마다 자동 생성되는 `INDEX.md` 목차를 읽고 `rg`로 찾습니다. 노트가 많아 목차가 커지면 2단 목차로 나눕니다(아래 "2단 목차")
 - 동기화는 git과 Claude Code 훅입니다. 서버가 없습니다
 - vault는 몇 개든 둡니다(개인, 회사, 가족). vault마다 원격 저장소가 따로 있어서 회사 저장소에는 회사 노트만 올라갑니다
 - 여럿이 같은 vault를 쓰면 충돌을 자동으로 정리하고, 사람이 봐야 하는 충돌만 표시해 Teams로 알립니다
@@ -30,7 +30,7 @@ uv run --script ~/brain-cli/brain.py setup
 |---|---|
 | `vault list`, `vault add <이름> <원격> [경로]` | vault 목록, 추가(clone, `.brain/config.json` 틀 생성) |
 | `sync pull\|push\|fresh` | 훅이 부르는 동기화 |
-| `index` | INDEX.md 다시 생성 |
+| `index` | INDEX.md(2단 목차면 `.brain/index/`도) 다시 생성 |
 | `search <초성>` | 초성 검색(`ㄱㅎㅇ`, `박ㅅ`). 일반 키워드는 rg |
 | `lint` | 형식, 깨진 링크, 미해결 충돌, 번복 표시, 낡은 Source 요약, 공유 vault 노트의 로컬 경로 |
 | `conflicts` | 미해결 충돌 목록 |
@@ -40,6 +40,27 @@ uv run --script ~/brain-cli/brain.py setup
 | `update [--check\|--enable\|--disable]` | 이 도구를 지금 갱신. `--check`는 받을 커밋만 보여 줌, `--enable`/`--disable`은 자동 갱신 켜고 끄기 |
 
 인자 없이 `brain`만 치면 이 목록을 보여 줍니다.
+
+
+## 2단 목차
+
+질문마다 목차 전체를 읽으므로 목차가 약 8k토큰을 넘으면 lint가 알립니다. vault 설정 `.brain/config.json`에 주제를 적으면 목차가 둘로 나뉩니다.
+
+```json
+"index": {
+  "topics": [
+    {"name": "api", "desc": "API 서버", "match": "api|server|서버"},
+    {"name": "web", "desc": "웹 화면", "match": "web|frontend|화면"}
+  ],
+  "split_by_type_tokens": 4000
+}
+```
+
+- `INDEX.md`에는 주제 표(주제, 노트 수, 범위, 하위 목차 경로)와 Project 목록만 둡니다. 주제별 목록은 `.brain/index/<주제>.md`에 둡니다
+- 노트의 주제는 frontmatter `topic`이 주제 이름이면 그것, 아니면 `match` 정규식이 처음 맞는 주제입니다. 파일 이름과 `repo`를 먼저 보고, 다음에 제목과 aliases를 봅니다. 어디에도 안 맞으면 "기타"입니다
+- 주제 목록이 `split_by_type_tokens`(기본 4000)를 넘으면 type별로 한 번 더 나눕니다(`<주제>-decisions.md` 등)
+- `.brain/`은 노트로 읽지 않아서 옛 도구도 하위 목차를 건너뜁니다. 동기화 충돌이 나면 INDEX.md처럼 다시 만듭니다
+- lint는 8k토큰을 넘는 하위 목차, 설정에 없는 `topic`, 기타가 10%를 넘을 때 경고합니다
 
 ## vault 설정 `.brain/config.json`
 
@@ -112,7 +133,7 @@ push가 거절되면(동시에 올림) 다시 받아 합치고 3번까지 올립
 
 | 충돌 | 처리 |
 |---|---|
-| INDEX.md | 다시 생성 |
+| INDEX.md, `.brain/index/` | 다시 생성 |
 | frontmatter 목록(aliases 등) | 합집합 |
 | frontmatter 값 | 먼저 올린 값을 두고 `[!conflict]` 블록에 양쪽 값 |
 | 본문, 겹치지 않는 줄 | 자동으로 합침 |

@@ -31,7 +31,7 @@ CLI: `uv run --quiet --script ~/.claude/skills/brain/../../brain.py <명령>` (�
 
 ## ask: 찾기
 
-1. 관련 vault의 `INDEX.md`를 읽는다. 한 줄 요약(description)이 답이면 노트를 열지 않고 답한다
+1. 관련 vault의 `INDEX.md`를 읽는다. 맨 위에 "## 주제" 표가 있으면 2단 목차다. 질문에 맞는 하위 목차(`.brain/index/...`) 1~2개만 골라 읽는다. 한 줄 요약(description)이 답이면 노트를 열지 않고 답한다
 2. 목차로 안 되면 `rg -i -l "<키워드>" <vault 경로들> --glob '!INDEX.md'`. 안 나오면 동의어, 영어 표현, 도구 이름으로 바꿔 다시 찾는다
 3. 초성 질의는 `brain search ㄱㅎㅇ`
 4. 노트는 필요한 절(## 결정, ## 현재 상태 등)만 읽는다. 답에 근거 노트 경로를 붙인다
