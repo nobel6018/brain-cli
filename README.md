@@ -34,7 +34,7 @@ uv run --script ~/brain-cli/brain.py setup
 | `search <초성>` | 초성 검색(`ㄱㅎㅇ`, `박ㅅ`). 일반 키워드는 rg |
 | `lint` | 형식, 깨진 링크, 미해결 충돌, 번복 표시, 낡은 Source 요약, 공유 vault 노트의 로컬 경로 |
 | `conflicts` | 미해결 충돌 목록 |
-| `visualize [--vault 이름]` | 노트 우주 HTML을 만들어 브라우저로 엶. 별을 누르면 본문 |
+| `visualize [--vault 이름]` (별칭 `visual`) | 노트 우주 HTML을 만들어 브라우저로 엶. 별을 누르면 본문 |
 | `review [--scan\|--done <id...>\|--reject <id...>\|--enable\|--disable]` | 후보 제안. 인자 없이는 대기 후보 JSON |
 | `repo list`, `repo set <owner/name> <경로>`, `repo migrate [--write]` | Source 노트가 가리키는 repo와 이 컴퓨터의 클론 위치, 직접 지정, 옛 경로 형식을 이름으로 바꾸기 |
 | `update [--check\|--enable\|--disable]` | 이 도구를 지금 갱신. `--check`는 받을 커밋만 보여 줌, `--enable`/`--disable`은 자동 갱신 켜고 끄기 |
@@ -91,7 +91,7 @@ push가 거절되면(동시에 올림) 다시 받아 합치고 3번까지 올립
 | 머지 | `origin: repo` Source 노트가 가리키는 repo. `git fetch` 뒤 원격 기본 브랜치(`origin/HEAD`)와 비교하므로 로컬에서 pull하지 않아도 잡습니다 | 갱신(문서가 바뀜), 옮김, 삭제, 새 문서(마지막으로 연결한 뒤 `docs/`에 생긴 문서). 커밋 제목의 `(#123)`으로 PR 번호를 붙입니다 |
 | 조용해진 대화 | `~/.claude/projects/*/*.jsonl` 중 30분 동안 바뀌지 않은 기록. 사용자와 Claude의 글만 읽고 도구 입력과 결과, subagent 기록은 읽지 않습니다 | 결정, 사실. 대화 중에 바뀐 결정은 마지막 결론만 띄우고 바뀌기 전 결론을 한 줄 붙입니다 |
 
-- 훅은 캐시만 읽고, 조건이 찼을 때만 Claude에게 후보를 보여 주라고 알립니다. Claude는 사용자 요청을 먼저 끝낸 뒤 답변 끝에 후보 표를 보여 주고 기록할지 묻습니다. `/brain review`를 직접 부르지 않아도 됩니다
+- 훅은 캐시만 읽고, 조건이 찼을 때만 Claude에게 후보를 보여 주라고 알립니다. Claude는 사용자 요청을 먼저 끝낸 뒤 답변 끝에 후보를 처리합니다. 개발 후보 중 갱신, 옮김, 새 문서는 원문이 이미 repo에 있어 묻지 않고 바로 기록하고, 삭제와 대화 후보(결정, 사실)만 표로 보여 주고 묻습니다. `/brain review`를 직접 부르지 않아도 됩니다
 - 띄우는 조건: 후보가 5개 이상 쌓였거나, 가장 오래된 후보가 4시간 기다렸을 때. 한 번 띄우면 4시간 동안은 어느 세션에도 다시 띄우지 않습니다(그 사이 5개가 더 쌓이면 띄움). `review.json`의 `surface_count`, `surface_age_hours`, `surface_gap_hours`로 바꿉니다
 - fetch와 초안은 5분에 한 번 분리된 `review --scan` 프로세스가 합니다. 훅 시간이 늘지 않습니다
 - 초안은 `claude -p --model haiku --safe-mode --no-session-persistence --tools ""` 입니다. 훅, 플러그인, CLAUDE.md 없이 돌고 대화 기록을 남기지 않습니다. 한 번에 기록 5개까지, 세션이 이어지면 새로 붙은 부분과 지난 후보만 다시 넣습니다

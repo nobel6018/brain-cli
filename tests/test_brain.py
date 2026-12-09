@@ -247,6 +247,11 @@ VENDOR = ["three.min.js", "marked.umd.js", "purify.min.js", "PretendardVariable.
 HOST_VENDOR = Path(os.environ.get("LOCALAPPDATA") if os.name == "nt" else os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "brain" / "vendor"
 
 
+def test_visual_is_an_alias_of_visualize(team):
+    r = team.brain("A", "visual", "--help")
+    assert r.returncode == 0 and "--no-open" in r.stdout, r.stdout + r.stderr
+
+
 def test_visualize_builds_one_offline_file_from_the_vendor_cache(team, monkeypatch):
     if not all((HOST_VENDOR / n).exists() for n in VENDOR):
         pytest.skip("vendor 캐시가 없음. brain visualize 를 한 번 돌려 받아 둔다")
