@@ -1690,7 +1690,35 @@ def review_list() -> dict:
     return {"candidates": out, "scanned_at": scan.get("scanned_at"), "errors": scan.get("errors", [])}
 
 
+def auto_merge_plan(cands: list[dict]) -> list[dict]:
+    """제안대로 기록할 후보에 auto, 사람에게 물어야 할 후보에 hold(까닭)를 붙인다.
+    vault가 정해지지 않은 후보와 백링크가 있는 노트를 지우는 후보만 멈춘다. 링크가 깨지거나 엉뚱한 vault에 push되면 되돌리기 어렵다."""
+    vs = vaults()
+    names = {v.name for v in vs}
+    notes = load_notes(vs) if any(c.get("kind") == "delete" for c in cands) else []
+    links = Links(notes)
+    # 같이 지우는 노트끼리의 링크는 지운 뒤 남지 않으므로 세지 않는다
+    gone = {f"{c['vault']}/{c.get('note')}" for c in cands if c.get("kind") == "delete"}
+    out = []
+    for c in cands:
+        hold = None
+        if c.get("vault") not in names:
+            hold = f"vault 미정({c.get('vault') or '없음'})"
+        elif c.get("kind") == "delete":
+            target = next((n for n in notes if n.repo == c["vault"] and n.rel == c.get("note")), None)
+            refs = [n.id for n in notes if target and n.id not in gone and any(links.resolve(k, n.repo) is target for k in n.links)]
+            if refs:
+                hold = f"백링크 {len(refs)}개: {', '.join(refs[:3])}"
+        out.append({**c, **({"hold": hold} if hold else {"auto": True})})
+    return out
+
+
 def cmd_review(args) -> int:
+    if args.auto_merge:
+        data = review_list()
+        data["candidates"] = auto_merge_plan(data["candidates"])
+        print(json.dumps({"mode": "auto-merge", **data}, ensure_ascii=False, indent=1))
+        return 0
     if args.scan:
         print(run_scan())
         return 0
@@ -1912,8 +1940,10 @@ def main() -> int:
     sub.add_parser("lint", help="노트 형식, 깨진 링크, 미해결 충돌 검사").set_defaults(func=cmd_lint)
     sub.add_parser("conflicts", help="미해결 충돌 목록").set_defaults(func=cmd_conflicts)
     sub.add_parser("setup", help="vault clone, 스킬 연결, 훅 등록").set_defaults(func=cmd_setup)
-    s = sub.add_parser("review", help="후보 제안: 대기 후보 JSON, --scan, --done/--reject <id...>")
+    s = sub.add_parser("review", help="후보 제안: 대기 후보 JSON, --auto-merge, --scan, --done/--reject <id...>")
     g = s.add_mutually_exclusive_group()
+    g.add_argument("--auto-merge", "--suggestion-merge", dest="auto_merge", action="store_true",
+                   help="제안대로 기록할 후보 JSON. 후보마다 auto 또는 hold(묻는 까닭)")
     g.add_argument("--scan", action="store_true", help="머지된 docs 변경과 조용해진 대화에서 후보를 만든다")
     g.add_argument("--done", nargs="+", metavar="ID", help="기록한 후보")
     g.add_argument("--reject", nargs="+", metavar="ID", help="거절한 후보. 다시 띄우지 않는다")

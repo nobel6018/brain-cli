@@ -355,3 +355,51 @@ def test_real_model_separates_reversed_decisions(world):
     finals = [c for c in got["bbbbbbbb"] if c["status"] == "final"]
     assert len(finals) == 1 and "웹" in finals[0]["title"] + finals[0]["description"] and "PDF" in finals[0]["before"]
     assert got["cccccccc"] == []
+
+
+# --auto-merge: 제안대로 기록
+
+def auto_plan(world) -> dict:
+    r = world.brain("review", "--auto-merge")
+    assert r.returncode == 0, r.stderr
+    data = json.loads(r.stdout)
+    assert data["mode"] == "auto-merge"
+    return {c["title"]: c for c in data["candidates"]}
+
+
+def test_auto_merge_marks_candidates_in_a_known_vault_as_auto(world):
+    world.replies = {"하자": [cand("세션은 DynamoDB")]}
+    world.transcript("aaaaaaaa-1", [("user", "세션은 DynamoDB로 하자")])
+    world.brain("review", "--scan")
+    plan = auto_plan(world)
+    assert plan["세션은 DynamoDB"].get("auto") is True and "hold" not in plan["세션은 DynamoDB"]
+
+
+def test_auto_merge_holds_candidates_without_a_vault(world):
+    world.replies = {"하자": [cand("세션은 DynamoDB", vault="?")]}
+    world.transcript("aaaaaaaa-1", [("user", "세션은 DynamoDB로 하자")])
+    world.brain("review", "--scan")
+    c = auto_plan(world)["세션은 DynamoDB"]
+    assert "auto" not in c and c["hold"].startswith("vault 미정")
+
+
+def test_suggestion_merge_is_the_same_option(world):
+    r = world.brain("review", "--suggestion-merge")
+    assert r.returncode == 0 and json.loads(r.stdout)["mode"] == "auto-merge"
+
+
+def remove_a(world):
+    world.peer_push("docs: a 지움 (#14)", lambda r: git(r, "rm", "-q", "docs/a.md"))
+    world.brain("review", "--scan")
+
+
+def test_auto_merge_holds_deleting_a_note_that_other_notes_link_to(world):
+    World.write(world.vault / "concepts" / "uses-a.md", "---\ntitle: a를 쓰는 곳\ntype: Concept\ndescription: a 참고\n---\n\n- [[code--a]] 참고\n")
+    remove_a(world)
+    c = by_kind(auto_plan(world).values())["delete"]
+    assert "auto" not in c and c["hold"] == "백링크 1개: work/concepts/uses-a.md"
+
+
+def test_auto_merge_deletes_a_note_nobody_links_to(world):
+    remove_a(world)
+    assert by_kind(auto_plan(world).values())["delete"].get("auto") is True
