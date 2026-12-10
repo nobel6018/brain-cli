@@ -21,6 +21,7 @@ CLI: `uv run --quiet --script "$(realpath ~/.claude/skills/brain)/../../brain.py
 | `/brain capture <내용>` | 결정, 사실을 노트로 기록 (표로 보여 주고 확인받은 뒤) |
 | `/brain ingest <repo>` | repo의 docs와 README를 Source 노트로 연결 |
 | `/brain review` | 쌓인 후보를 표로 보고 골라서 기록 |
+| `/brain review --auto-merge` (`--suggestion-merge`) | 묻지 않고 제안대로 기록. vault가 정해지지 않은 후보와 백링크가 있는 노트 삭제만 묻는다 |
 | `/brain resolve` | 동기화 충돌 정리 |
 | `/brain lint` | 노트 형식, 깨진 링크, 충돌 검사 |
 | `/brain visualize` (`visual`) | 노트 그래프를 3D로 열기. 뒤에 vault 이름을 주면 그 vault만 |
@@ -89,6 +90,18 @@ CLI: `uv run --quiet --script "$(realpath ~/.claude/skills/brain)/../../brain.py
    - 결정, 사실: capture 절차와 노트 형식대로 쓴다
 6. 쓴 후보는 `brain review --done <id...>`, 거절한 후보는 `brain review --reject <id...>`. 거절한 후보는 다시 뜨지 않는다. 답을 받지 못한 후보는 그대로 둔다
 7. `brain lint`로 오류 0을 확인한다
+
+### --auto-merge: 제안대로 기록
+
+사용자가 `/brain review --auto-merge`(별칭 `--suggestion-merge`)를 부르면 그 한 번은 묻지 않고 제안대로 기록한다. 사용자가 위험을 알고 고른 것이므로 다시 확인하지 않는다.
+
+1. `brain review --auto-merge`로 후보 JSON을 받는다. 후보마다 `auto: true` 또는 `hold`(묻는 까닭)가 붙어 있다
+2. `auto` 후보는 위 5번 방법대로 바로 쓴다. 삭제 후보는 노트를 지운다(같이 지우는 노트끼리의 링크만 있으면 `auto`다). 같은 대상이 vault에 있으면 새로 만들지 않고 그 노트를 고친다
+3. 쓴 후보를 `brain review --done <id...>`로 닫고 `brain lint`로 오류 0을 확인한다
+4. 쓴 목록을 vault별로 한 줄씩("기록: <제목> (<vault>)") 알린다
+5. `hold` 후보만 위 4번 표로 보여 주고 묻는다. vault 미정이면 scope로 제안하고, 백링크가 있는 삭제는 링크를 어떻게 할지 묻는다
+
+이 옵션은 한 번만 적용된다. 훅이 띄운 후보는 지금처럼 위험도대로 묻는다.
 
 후보 제안을 끄려면 `brain review --disable`, 다시 켜려면 `--enable`.
 

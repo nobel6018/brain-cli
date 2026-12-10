@@ -35,7 +35,7 @@ uv run --script ~/brain-cli/brain.py setup
 | `lint` | 형식, 깨진 링크, 미해결 충돌, 번복 표시, 낡은 Source 요약, 공유 vault 노트의 로컬 경로 |
 | `conflicts` | 미해결 충돌 목록 |
 | `visualize [--vault 이름]` (별칭 `visual`) | 노트 우주 HTML을 만들어 브라우저로 엶. 별을 누르면 본문 |
-| `review [--scan\|--done <id...>\|--reject <id...>\|--enable\|--disable]` | 후보 제안. 인자 없이는 대기 후보 JSON |
+| `review [--auto-merge\|--scan\|--done <id...>\|--reject <id...>\|--enable\|--disable]` | 후보 제안. 인자 없이는 대기 후보 JSON. `--auto-merge`(별칭 `--suggestion-merge`)는 후보마다 제안대로 기록할지(`auto`), 물어야 할 까닭(`hold`: vault 미정, 백링크가 있는 노트 삭제)을 붙인다 |
 | `repo list`, `repo set <owner/name> <경로>`, `repo migrate [--write]` | Source 노트가 가리키는 repo와 이 컴퓨터의 클론 위치, 직접 지정, 옛 경로 형식을 이름으로 바꾸기 |
 | `update [--check\|--enable\|--disable]` | 이 도구를 지금 갱신. `--check`는 받을 커밋만 보여 줌, `--enable`/`--disable`은 자동 갱신 켜고 끄기 |
 
@@ -118,6 +118,7 @@ push가 거절되면(동시에 올림) 다시 받아 합치고 3번까지 올립
 - 초안은 `claude -p --model haiku --safe-mode --no-session-persistence --tools ""` 입니다. 훅, 플러그인, CLAUDE.md 없이 돌고 대화 기록을 남기지 않습니다. 한 번에 기록 5개까지, 세션이 이어지면 새로 붙은 부분과 지난 후보만 다시 넣습니다
 - 처음 돈 시각(`~/.config/brain/review.json`의 `since`) 뒤의 대화만 읽습니다. 켜자마자 옛 기록을 한꺼번에 읽지 않습니다
 - 후보는 vault 밖 `~/.cache/brain/candidates/`에 둡니다. 확인 전 후보에는 어느 vault에도 넣으면 안 될 내용이 섞일 수 있어서입니다. 거절한 후보는 여기에 기록해 다시 띄우지 않습니다. 초안 호출마다 토큰과 비용이 `drafts.jsonl`에 남습니다
+- `/brain review --auto-merge`는 그 한 번만 묻지 않고 제안대로 기록합니다. vault가 정해지지 않은 후보와, 다른 노트가 링크하는 노트를 지우는 후보만 묻습니다. 공유 vault에 한 번 push한 내용은 git 기록에 남으니 대화 후보가 많을 때는 기록 목록을 훑어봅니다
 - 끄기: `brain review --disable`. `review.json`에서 `quiet_minutes`(30), `drafts_per_scan`(5), `model`(haiku)을 바꿀 수 있습니다
 
 비용 실측(2026-11-29, Haiku). 금액은 `claude -p`가 알려 준 목록 가격 기준이고, 구독으로 로그인했다면 돈 대신 사용량 한도에서 빠집니다.
