@@ -6,7 +6,7 @@ Claude Code에서 쓰는 마크다운 지식 저장소 도구입니다. 지식�
 - 동기화는 git과 Claude Code 훅입니다. 서버가 없습니다
 - vault는 몇 개든 둡니다(개인, 회사, 가족). vault마다 원격 저장소가 따로 있어서 회사 저장소에는 회사 노트만 올라갑니다
 - 여럿이 같은 vault를 쓰면 충돌을 자동으로 정리하고, 사람이 봐야 하는 충돌만 표시해 Teams로 알립니다
-- 머지된 docs 변경과 끝난 대화에서 남길 후보를 만들어 한 줄로 알립니다. 쓰는 것은 확인받은 뒤입니다
+- 머지된 docs 변경과 끝난 대화에서 남길 후보를 만들고, Claude가 기록할지 거절할지 정해 처리합니다. 매번 확인받으려면 `review --ask`
 
 ## 설치
 
@@ -35,7 +35,7 @@ uv run --script ~/brain-cli/brain.py setup
 | `lint` | 형식, 깨진 링크, 미해결 충돌, 번복 표시, 낡은 Source 요약, 공유 vault 노트의 로컬 경로 |
 | `conflicts` | 미해결 충돌 목록 |
 | `visualize [--vault 이름]` (별칭 `visual`) | 노트 우주 HTML을 만들어 브라우저로 엶. 별을 누르면 본문 |
-| `review [--auto-merge\|--scan\|--done <id...>\|--reject <id...>\|--enable\|--disable]` | 후보 제안. 인자 없이는 대기 후보 JSON. `--auto-merge`(별칭 `--suggestion-merge`)는 후보마다 제안대로 기록할지(`auto`), 물어야 할 까닭(`hold`: vault 미정, 백링크가 있는 노트 삭제)을 붙인다 |
+| `review [--auto-merge\|--scan\|--done <id...>\|--reject <id...>\|--enable\|--disable\|--auto\|--ask]` | 후보 제안. `--auto`(기본)와 `--ask`는 훅이 띄운 후보를 Claude가 판단해 처리할지, 표로 물을지 정한다. 인자 없이는 대기 후보 JSON. `--auto-merge`(별칭 `--suggestion-merge`)는 후보마다 제안대로 기록할지(`auto`), 물어야 할 까닭(`hold`: vault 미정, 백링크가 있는 노트 삭제)을 붙인다 |
 | `repo list`, `repo set <owner/name> <경로>`, `repo migrate [--write]` | Source 노트가 가리키는 repo와 이 컴퓨터의 클론 위치, 직접 지정, 옛 경로 형식을 이름으로 바꾸기 |
 | `update [--check\|--enable\|--disable]` | 이 도구를 지금 갱신. `--check`는 받을 커밋만 보여 줌, `--enable`/`--disable`은 자동 갱신 켜고 끄기 |
 
@@ -112,7 +112,7 @@ push가 거절되면(동시에 올림) 다시 받아 합치고 3번까지 올립
 | 머지 | `origin: repo` Source 노트가 가리키는 repo. `git fetch` 뒤 원격 기본 브랜치(`origin/HEAD`)와 비교하므로 로컬에서 pull하지 않아도 잡습니다 | 갱신(문서가 바뀜), 옮김, 삭제, 새 문서(마지막으로 연결한 뒤 `docs/`에 생긴 문서). 커밋 제목의 `(#123)`으로 PR 번호를 붙입니다 |
 | 조용해진 대화 | `~/.claude/projects/*/*.jsonl` 중 30분 동안 바뀌지 않은 기록. 사용자와 Claude의 글만 읽고 도구 입력과 결과, subagent 기록은 읽지 않습니다 | 결정, 사실. 대화 중에 바뀐 결정은 마지막 결론만 띄우고 바뀌기 전 결론을 한 줄 붙입니다 |
 
-- 훅은 캐시만 읽고, 조건이 찼을 때만 Claude에게 후보를 보여 주라고 알립니다. Claude는 사용자 요청을 먼저 끝낸 뒤 답변 끝에 후보를 처리합니다. 개발 후보 중 갱신과 옮김은 이미 있는 Source 노트를 고치는 일이라 묻지 않고 바로 기록하고, 새 문서(vault가 추정값), 삭제, 대화 후보(결정, 사실)는 표로 보여 주고 묻습니다. `/brain review`를 직접 부르지 않아도 됩니다
+- 훅은 캐시만 읽고, 조건이 찼을 때만 Claude에게 후보를 보여 주라고 알립니다. Claude는 사용자 요청을 먼저 끝낸 뒤 답변 끝에 후보를 처리합니다. 기본(`auto`)은 Claude가 후보마다 기록과 거절을 정해 바로 처리하고 결과만 알립니다. 일회성 사건과 이미 CLAUDE.md, 메모리, 문서에 있는 내용은 거절합니다. vault가 정해지지 않은 후보, 다른 노트가 링크하는 노트의 삭제, vault를 확신할 수 없는 후보만 묻습니다. `brain review --ask`로 바꾸면 개발 후보 중 갱신과 옮김만 바로 기록하고 나머지는 표로 묻습니다. `/brain review`를 직접 부르지 않아도 됩니다
 - 띄우는 조건: 후보가 5개 이상 쌓였거나, 가장 오래된 후보가 4시간 기다렸을 때. 한 번 띄우면 4시간 동안은 어느 세션에도 다시 띄우지 않습니다(그 사이 5개가 더 쌓이면 띄움). `review.json`의 `surface_count`, `surface_age_hours`, `surface_gap_hours`로 바꿉니다
 - fetch와 초안은 5분에 한 번 분리된 `review --scan` 프로세스가 합니다. 훅 시간이 늘지 않습니다
 - 초안은 `claude -p --model haiku --safe-mode --no-session-persistence --tools ""` 입니다. 훅, 플러그인, CLAUDE.md 없이 돌고 대화 기록을 남기지 않습니다. 한 번에 기록 5개까지, 세션이 이어지면 새로 붙은 부분과 지난 후보만 다시 넣습니다
