@@ -282,7 +282,7 @@ def test_few_fresh_candidates_stay_quiet(world):
 
 def test_piled_up_candidates_surface_once_across_sessions(world):
     one_candidate(world)
-    surface_after(world, surface_count=1)
+    surface_after(world, surface_count=1, auto=False)
     assert notice(world, "s1") == ("[brain] 브레인 후보 1개 대기 (개발 1, 대화 0, 1개 쌓임). 사용자 요청을 먼저 끝내고, "
                                    "답변 끝에 /brain 스킬의 review 절차로 후보를 처리한다 (Source 노트 갱신과 옮김은 바로 기록, 나머지는 표로 묻기)\n")
     assert notice(world, "s1") == "" and notice(world, "s2") == "", "한 번 띄우면 gap 동안 어느 세션에도 다시 띄우지 않는다"
@@ -403,3 +403,20 @@ def test_auto_merge_holds_deleting_a_note_that_other_notes_link_to(world):
 def test_auto_merge_deletes_a_note_nobody_links_to(world):
     remove_a(world)
     assert by_kind(auto_plan(world).values())["delete"].get("auto") is True
+
+
+def test_auto_is_the_default_and_tells_claude_to_decide(world):
+    one_candidate(world)
+    surface_after(world, surface_count=1)
+    out = notice(world, "s1")
+    assert "review 자동 처리 절차" in out and "표로 묻기" not in out
+
+
+def test_ask_switches_the_notice_back_to_a_table(world):
+    one_candidate(world)
+    r = world.brain("review", "--ask")
+    assert r.returncode == 0 and "표로 묻기" in r.stdout
+    surface_after(world, surface_count=1)
+    assert "표로 묻기" in notice(world, "s1")
+    world.brain("review", "--auto")
+    assert json.loads((world.root / "review.json").read_text(encoding="utf-8"))["auto"] is True

@@ -1271,7 +1271,8 @@ def cmd_visualize(args) -> int:
 #   drafts.jsonl 초안 호출마다 한 줄(토큰, 비용)
 
 REVIEW_CFG = REGISTRY.parent / "review.json"
-REVIEW_DEFAULTS = {"enabled": True, "quiet_minutes": 30, "drafts_per_scan": 5, "model": "haiku",
+# auto: 훅이 띄운 후보를 Claude가 기록할지 거절할지 스스로 정해 처리한다. false면 표로 묻는다
+REVIEW_DEFAULTS = {"enabled": True, "auto": True, "quiet_minutes": 30, "drafts_per_scan": 5, "model": "haiku",
                    # 후보를 세션에 띄우는 조건: 이만큼 쌓였거나, 가장 오래된 후보가 이만큼 기다렸을 때.
                    # 한 번 띄우면 gap 동안은 어느 세션에도 다시 띄우지 않는다(그 사이 count만큼 더 쌓이면 띄운다)
                    "surface_count": 5, "surface_age_hours": 4, "surface_gap_hours": 4}
@@ -1677,8 +1678,11 @@ def review_notice() -> str | None:
     if not why:
         return None
     dev = sum(c["source"] == "repo" for c in items)
-    return (f"브레인 후보 {len(items)}개 대기 (개발 {dev}, 대화 {len(items) - dev}, {why}). "
-            "사용자 요청을 먼저 끝내고, 답변 끝에 /brain 스킬의 review 절차로 후보를 처리한다 (Source 노트 갱신과 옮김은 바로 기록, 나머지는 표로 묻기)")
+    head = f"브레인 후보 {len(items)}개 대기 (개발 {dev}, 대화 {len(items) - dev}, {why}). 사용자 요청을 먼저 끝내고, "
+    if cfg["auto"]:
+        return head + ("답변 끝에 /brain 스킬의 review 자동 처리 절차로 후보를 처리한다 "
+                       "(기록, 거절을 스스로 정해 바로 처리하고 결과만 한 줄씩. vault 미정과 백링크가 있는 삭제만 묻기)")
+    return head + "답변 끝에 /brain 스킬의 review 절차로 후보를 처리한다 (Source 노트 갱신과 옮김은 바로 기록, 나머지는 표로 묻기)"
 
 
 def review_list() -> dict:
@@ -1721,6 +1725,12 @@ def cmd_review(args) -> int:
         return 0
     if args.scan:
         print(run_scan())
+        return 0
+    if args.auto or args.ask:
+        saved = read_json(REVIEW_CFG, {})
+        saved["auto"] = bool(args.auto)
+        write_json(REVIEW_CFG, saved)
+        print("훅이 띄운 후보: " + ("스스로 판단해 처리" if args.auto else "표로 묻기"))
         return 0
     if args.enable or args.disable:
         saved = read_json(REVIEW_CFG, {})
@@ -1949,6 +1959,8 @@ def main() -> int:
     g.add_argument("--reject", nargs="+", metavar="ID", help="거절한 후보. 다시 띄우지 않는다")
     g.add_argument("--enable", action="store_true")
     g.add_argument("--disable", action="store_true")
+    g.add_argument("--auto", action="store_true", help="훅이 띄운 후보를 Claude가 판단해 바로 처리 (기본)")
+    g.add_argument("--ask", action="store_true", help="훅이 띄운 후보를 표로 보여 주고 묻기")
     s.set_defaults(func=cmd_review)
     s = sub.add_parser("repo", help="repo 이름(owner/name)과 이 컴퓨터의 클론: list, set <owner/name> <경로>, migrate [--write]")
     s.add_argument("action", choices=["list", "set", "migrate"])

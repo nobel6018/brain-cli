@@ -22,6 +22,7 @@ CLI: `uv run --quiet --script "$(realpath ~/.claude/skills/brain)/../../brain.py
 | `/brain ingest <repo>` | repo의 docs와 README를 Source 노트로 연결 |
 | `/brain review` | 쌓인 후보를 표로 보고 골라서 기록 |
 | `/brain review --auto-merge` (`--suggestion-merge`) | 묻지 않고 제안대로 기록. vault가 정해지지 않은 후보와 백링크가 있는 노트 삭제만 묻는다 |
+| `brain review --ask` / `--auto` | 훅이 띄운 후보를 표로 묻기 / Claude가 판단해 처리(기본) |
 | `/brain resolve` | 동기화 충돌 정리 |
 | `/brain lint` | 노트 형식, 깨진 링크, 충돌 검사 |
 | `/brain visualize` (`visual`) | 노트 그래프를 3D로 열기. 뒤에 vault 이름을 주면 그 vault만 |
@@ -59,9 +60,25 @@ CLI: `uv run --quiet --script "$(realpath ~/.claude/skills/brain)/../../brain.py
    - 클론을 못 찾으면 `brain repo list`로 보고, 찾는 곳 밖의 클론은 `brain repo set <owner/name> <경로>`로 지정한다
 3. 문서에서 나온 Project, Concept, Decision 후보는 capture 절차로 확인받는다
 
+## review: 자동 처리 (기본)
+
+훅이 `[brain] 브레인 후보 N개 대기 (...). ... review 자동 처리 절차로 ...`를 띄우면 이 절차를 따른다. 사용자 요청을 먼저 끝내고 같은 답변 끝에 처리한다. 사용자에게 후보 표를 보여 주거나 "추천대로?"라고 묻지 않는다. 기록할지 거절할지는 Claude가 정한다.
+
+1. `brain review --auto-merge`로 후보 JSON을 받는다. `errors`가 있으면 한 줄로 알린다
+2. 후보마다 기록, 거절, 묻기 중 하나로 정한다
+   - 거절: 일회성 사건(PR 머지, 배포 한 번), 이미 CLAUDE.md, 메모리, 설정 파일, repo 문서에 같은 내용이 있는 것, 다른 대화에서 다시 찾을 일이 없는 것
+   - 기록: 나머지. 같은 대상의 노트가 vault에 있으면(INDEX.md와 rg로 확인) 새로 만들지 않고 그 노트를 고친다
+   - vault 판단: 제안된 vault가 내용과 맞지 않으면(회사 내용이 개인 vault로, 재무가 회사 공용 vault로 가는 등) 맞는 vault로 옮겨 쓴다. 맞는 vault가 어디인지 확신이 서지 않을 때만 묻기로 둔다
+   - 묻기: `hold`가 붙은 후보(vault 미정, 백링크가 있는 노트 삭제)와 위 vault 판단에서 확신이 서지 않은 후보만
+3. 기록할 후보를 아래 "후보 확인" 5번 방법대로 쓰고 `brain review --done <id...>`, 거절한 후보는 `brain review --reject <id...>`로 닫는다. 후보가 많으면 쓰기를 하위 에이전트 하나에 맡겨도 된다
+4. `brain lint`로 오류 0을 확인한다
+5. 답변 끝 "브레인 후보" 절에 결과를 짧게 적는다. 기록은 vault별로 제목을 쉼표로 묶어 한 줄, 거절은 "거절: <제목> (까닭)"을 한 줄로 묶는다. 묻기로 둔 후보가 있을 때만 그 후보를 표로 보여 주고 묻는다
+
+사용자가 기록이나 거절을 되돌려 달라고 하면 그 노트를 고치거나 지운다. 매번 묻는 방식으로 돌리려면 `brain review --ask`.
+
 ## review: 후보 확인
 
-훅이 `[brain] 브레인 후보 N개 대기 (...). ... review 절차로 후보를 처리한다 (Source 노트 갱신과 옮김은 바로 기록, 나머지는 표로 묻기)`를 띄웠거나 사용자가 /brain review를 부르면 이 절차를 따른다. 훅이 띄운 경우에는 사용자 요청을 먼저 끝내고 같은 답변 끝에 "브레인 후보" 절로 짧게 붙인다. 하던 작업을 멈추고 묻지 않는다. 훅은 후보가 쌓였거나 오래 기다렸을 때만 띄우므로 사용자가 /brain review를 기억할 필요가 없다. 후보는 원격 기본 브랜치에 머지된 docs 변경(개발)과 30분 동안 조용해진 대화(대화)에서 자동으로 만든 초안이다.
+훅이 `--ask` 설정에서 `[brain] 브레인 후보 N개 대기 (...). ... review 절차로 후보를 처리한다 (Source 노트 갱신과 옮김은 바로 기록, 나머지는 표로 묻기)`를 띄웠거나 사용자가 /brain review를 부르면 이 절차를 따른다. 훅이 띄운 경우에는 사용자 요청을 먼저 끝내고 같은 답변 끝에 "브레인 후보" 절로 짧게 붙인다. 하던 작업을 멈추고 묻지 않는다. 훅은 후보가 쌓였거나 오래 기다렸을 때만 띄우므로 사용자가 /brain review를 기억할 필요가 없다. 후보는 원격 기본 브랜치에 머지된 docs 변경(개발)과 30분 동안 조용해진 대화(대화)에서 자동으로 만든 초안이다.
 
 후보는 위험도로 나눠 다룬다.
 
@@ -101,7 +118,7 @@ CLI: `uv run --quiet --script "$(realpath ~/.claude/skills/brain)/../../brain.py
 4. 쓴 목록을 vault별로 한 줄씩("기록: <제목> (<vault>)") 알린다
 5. `hold` 후보만 위 4번 표로 보여 주고 묻는다. vault 미정이면 scope로 제안하고, 백링크가 있는 삭제는 링크를 어떻게 할지 묻는다
 
-이 옵션은 한 번만 적용된다. 훅이 띄운 후보는 지금처럼 위험도대로 묻는다.
+이 옵션은 한 번만 적용된다. 훅이 띄운 후보는 `review.json`의 `auto` 설정을 따른다(기본은 위 자동 처리).
 
 후보 제안을 끄려면 `brain review --disable`, 다시 켜려면 `--enable`.
 
