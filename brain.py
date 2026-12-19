@@ -31,7 +31,7 @@ import unicodedata
 import urllib.request
 import webbrowser
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -1184,6 +1184,9 @@ VENDOR = {  # 한 번 받아 캐시에 두고, 그 뒤로는 네트워크 없이
                       "f69a46022ab1f53e969c8ebbca98172c8995785a9b3be72ea4a12d25b1a1bf67"),
     "PretendardVariable.woff2": ("https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/woff2/PretendardVariable.woff2",
                                  "9599f12fd42fc0bce1cd50b47a0c022e108d7aa64dd0d1bb0ed44f3282d900b4"),
+    # 배경 사진: 용골자리 성운(VLT 적외선). ESO/T. Preibisch, CC BY 4.0. 출처는 화면 범례에 적는다
+    "carina-eso1208a.jpg": ("https://cdn.eso.org/images/publicationjpg/eso1208a.jpg",
+                            "d44f8ce638a097fd41f6cb3ac90c1a71a1ee5e1ab2bb722b04dcbdc1c2827096"),
 }
 
 
@@ -1203,6 +1206,51 @@ def vendor(name: str) -> bytes:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
     return p.read_bytes()
+
+
+DATE_IN_TEXT_RE = re.compile(r"(?:^|(?<=\D))(20\d\d-[01]\d-[0-3]\d)(?!\d)")
+EPOCH = date(1970, 1, 1)
+
+
+def day_of(s: str) -> int | None:
+    try:
+        return (date.fromisoformat(s) - EPOCH).days
+    except ValueError:
+        return None
+
+
+def note_days(nodes: list[dict], edges: list[dict], today: str) -> None:
+    """노트마다 시작일(day)과 마지막 활동일(last)을 1970-01-01부터 센 날 수로 채운다. 그래프 화면과 안내 음성이 같이 쓴다.
+
+    시작일은 frontmatter date, 없으면 본문에 적힌 가장 이른 날짜, 그것도 없으면 이웃 노트 시작일의 중앙값(두 번 돈다),
+    끝내 없으면 전체 중앙값. 마지막 활동일은 본문에 적힌 가장 늦은 날짜(date보다 앞서면 date)."""
+    idx = {n["id"]: i for i, n in enumerate(nodes)}
+    adj = [set() for _ in nodes]
+    for e in edges:
+        a, b = idx.get(e["source"]), idx.get(e["target"])
+        if a is not None and b is not None and a != b:
+            adj[a].add(b); adj[b].add(a)
+    for n in nodes:
+        f = str((n["fm"] or {}).get("date") or "")[:10]
+        ds = sorted(d for d in (day_of(m) for m in DATE_IN_TEXT_RE.findall((n["desc"] or "") + " " + (n["body"] or "")) if m <= today) if d is not None)
+        fd = day_of(f) if re.fullmatch(r"20\d\d-\d\d-\d\d", f) and f <= today else None
+        if fd is not None:
+            n.update(day=fd, last=max([fd] + ds[-1:]), src="date")
+        elif ds:
+            n.update(day=ds[0], last=ds[-1], src="body")
+        else:
+            n.update(day=None, last=None, src=None)
+    for _ in range(2):
+        for i, n in enumerate(nodes):
+            if n["day"] is None:
+                ds = sorted(nodes[j]["day"] for j in adj[i] if nodes[j]["day"] is not None)
+                if ds:
+                    n.update(day=ds[len(ds) // 2], last=ds[len(ds) // 2], src="neighbor")
+    ds = sorted(n["day"] for n in nodes if n["day"] is not None)
+    mid = ds[len(ds) // 2] if ds else day_of(today)
+    for n in nodes:
+        if n["day"] is None:
+            n.update(day=mid, last=mid, src="none")
 
 
 def graph_data(vs: list[Vault]) -> dict:
@@ -1235,9 +1283,160 @@ def graph_data(vs: list[Vault]) -> dict:
                       "desc": n.description, "body": n.body,
                       "fm": json.loads(json.dumps(n.fm, ensure_ascii=False, default=str))})
     uniq = {(e["source"], e["target"], e["kind"]): e for e in edges}
-    return {"nodes": nodes, "links": list(uniq.values()), "resolve": resolve,
+    built = datetime.now()
+    note_days(nodes, list(uniq.values()), built.strftime("%Y-%m-%d"))
+    g = {"nodes": nodes, "links": list(uniq.values()), "resolve": resolve,
             "vaults": [{"name": v.name, "title": v.cfg.get("title") or v.name, "shared": v.shared} for v in vs],
-            "built": datetime.now().strftime("%Y-%m-%d %H:%M")}
+            "built": built.strftime("%Y-%m-%d %H:%M"), "today": day_of(built.strftime("%Y-%m-%d"))}
+    note_signals(g)
+    return g
+
+
+# ---------- 안내 음성 ----------
+# 화면에 이미 있는 숫자는 읽지 않는다. 여러 노트를 가로질러 봐야 나오는 판단과 할 일만 말한다:
+# 열 때 브리핑(이번 주 흐름, 낡았을 노트, 충돌과 후보), 별을 열 때는 주의 신호가 있는 노트만 그 신호(note_signals).
+# 대사는 빌드할 때 로컬 모델(voice.py)로 녹음해 캐시하고 HTML에는 소리만 넣는다. 키 규칙은 graph.html 의 say() 와 같다
+VOICE = {"model": "Qwen3-TTS-12Hz-1.7B-Base", "ref": "voice/ref.wav", "rev": 2}  # rev: voice.py 녹음 방식이 바뀌면 올려 다시 녹음한다
+_DIG, _UNIT = "영일이삼사오육칠팔구", ["", "십", "백", "천"]
+_NATIVE = ["", "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉"]
+_NATIVE10 = ["", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔"]
+
+
+def ko_num(n: int) -> str:
+    """숫자를 한자어 수로 읽는다(818 -> 팔백십팔)"""
+    def under(q: int) -> str:  # 1~9999. 십, 백, 천 앞의 일은 읽지 않는다
+        return "".join(("" if d == 1 and k else _DIG[d]) + _UNIT[k] for k, d in ((3, q // 1000), (2, q // 100 % 10), (1, q // 10 % 10), (0, q % 10)) if d)
+    if n == 0:
+        return "영"
+    man, rest = divmod(n, 10000)
+    return ((("" if man == 1 else under(man)) + "만") if man else "") + (under(rest) if rest else "")
+
+
+def ko_count(n: int) -> str:
+    """'개', '건' 앞에 붙는 수. 100 미만은 고유어(다섯 개, 스무 개), 그 위는 한자어(백이십 개)"""
+    if 0 < n < 100:
+        t, o = divmod(n, 10)
+        return ("스무" if t == 2 and o == 0 else _NATIVE10[t]) + _NATIVE[o]
+    return ko_num(n)
+
+
+def short_title(t: str) -> str:
+    return re.sub(r"\s*\([^)]*\)", "", t).split(" - ")[0].strip()
+
+
+def note_signals(g: dict) -> None:
+    """노트마다 화면 숫자로는 알 수 없는 주의 신호 하나를 node["signal"] 에 넣는다(없으면 빈 문자열). 패널과 안내 음성이 같이 쓴다.
+    근거가 된 노트가 있으면 node["signal_ref"] 에 그 id를 넣어 패널이 링크로 보여 준다.
+
+    우선순위: 풀리지 않은 충돌, 원본 문서 변경(repo Source), 대체된 결정, 이 노트가 가리키는 노트가 2주 넘게 나중에 바뀜.
+    마지막 것은 허브(연결 20개 초과)와 일지를 빼고 본다. 허브는 늘 바뀌어 거의 모든 이웃에 신호가 붙고, 일지는 지난 일의 기록이라 어긋나지 않는다"""
+    nodes = g["nodes"]
+    idx = {n["id"]: i for i, n in enumerate(nodes)}
+    deg, cites, supersede = [0] * len(nodes), [[] for _ in nodes], {}
+    for e in g["links"]:
+        a, b = idx.get(e["source"]), idx.get(e["target"])
+        if a is None or b is None or a == b:
+            continue
+        deg[a] += 1; deg[b] += 1
+        if e.get("kind") == "supersede":
+            supersede[a] = b
+        else:
+            cites[a].append(b)
+    for i, n in enumerate(nodes):
+        n["signal"], n["signal_ref"] = "", None
+        if n.get("conflict"):
+            n["signal"] = "이 노트에는 아직 풀리지 않은 충돌이 있습니다."
+        elif n.get("stale"):
+            n["signal"] = "원본 문서가 바뀌었습니다. 다시 읽어 올 때입니다."
+        elif i in supersede:
+            n["signal"], n["signal_ref"] = "이 결정은 다른 결정으로 대체됐습니다.", nodes[supersede[i]]["id"]
+        else:
+            gap, j = max(((nodes[j]["last"] - n["last"], j) for j in cites[i] if deg[j] <= 20 and nodes[j]["type"] != "Journal"), default=(0, -1))
+            if gap >= 14 and n["type"] != "Journal":
+                n["signal"] = f"이 노트가 가리키는 노트가 {gap}일 뒤에 바뀌었습니다. 내용이 어긋났는지 확인해 보세요."
+                n["signal_ref"] = nodes[j]["id"]
+
+
+def voice_lines(g: dict, pending_count: int = 0, hour: int = 9) -> dict[str, str]:
+    nodes, today = g["nodes"], g["today"]
+    idx = {n["id"]: i for i, n in enumerate(nodes)}
+    age = [max(0, today - n["last"]) for n in nodes]
+    nb = [set() for _ in nodes]
+    for e in g["links"]:
+        a, b = idx.get(e["source"]), idx.get(e["target"])
+        if a is not None and b is not None and a != b:
+            nb[a].add(b); nb[b].add(a)
+    deg = [len(s) for s in nb]
+    recent = [i for i in range(len(nodes)) if age[i] <= 7]
+    greet = "좋은 아침입니다." if hour < 11 else "좋은 오후입니다." if hour < 18 else "좋은 저녁입니다."
+    brief = [greet]
+    if recent:
+        # 바뀐 노트를 가장 가까운 프로젝트 노트로 모아 이번 주 작업이 몰린 곳을 찾는다
+        hub = {}
+        for i in recent:
+            projs = [j for j in nb[i] | {i} if nodes[j]["type"] == "Project"]
+            if projs:
+                h = max(projs, key=lambda j: (j == i, deg[j]))
+                hub[h] = hub.get(h, 0) + 1
+        top = [h for h, c in sorted(hub.items(), key=lambda x: -x[1]) if c >= 2][:2]
+        brief.append(f"최근 일주일 동안 노트 {ko_count(len(recent))} 개가 바뀌었습니다.")
+        if top:
+            brief.append("작업은 " + ", ".join(short_title(nodes[h]["title"]) for h in top) + " 쪽에 몰렸습니다.")
+    else:
+        brief.append("최근 일주일 동안 바뀐 노트는 없습니다.")
+    # 2주 넘게 그대로인데 이어진 노트들이 그 뒤에 바뀐 노트: 낡았을 가능성이 가장 큰 곳
+    stale = max(((sum(1 for j in nb[i] if nodes[j]["last"] > nodes[i]["last"] and age[j] <= 14), i) for i in range(len(nodes)) if age[i] >= 14),
+                default=(0, -1))
+    if stale[0] >= 3:
+        i = stale[1]
+        brief.append(f"다만 {short_title(nodes[i]['title'])} 노트는 {ko_num(age[i])}일째 그대로인데, 그사이 이어진 노트 {ko_count(stale[0])} 개가 바뀌었습니다. 먼저 보실 만합니다.")
+    conflicts = sum(1 for n in nodes if n.get("conflict"))
+    todo = [f"풀리지 않은 충돌 {ko_count(conflicts)} 건" if conflicts else "", f"확인을 기다리는 후보 {ko_count(pending_count)} 건" if pending_count else ""]
+    todo = [t for t in todo if t]
+    if todo:
+        brief.append(("과 ".join(todo) if len(todo) == 2 else todo[0]) + "이 있습니다.")
+    lines = {"boot": " ".join(brief), "note:none": "특이 사항 없습니다."}
+
+    for i, n in enumerate(nodes):
+        if n.get("signal"):
+            lines["note:" + n["id"]] = re.sub(r"\d+(?=일)", lambda m: ko_num(int(m[0])), n["signal"])  # 패널은 숫자, 소리는 한글 수
+    return lines
+
+
+def voice_clips(lines: dict[str, str]) -> dict:
+    """대사마다 캐시된 소리(base64)를 {"keys": 키 -> 소리 이름, "clips": 소리 이름 -> base64} 로 돌려준다. 캐시에 없는 대사만 voice.py 한 번으로 녹음한다. 실패하면 있는 것만"""
+    vdir = cache_root() / "voice"
+    ref = hashlib.sha256((TOOL_DIR / VOICE["ref"]).read_bytes()).hexdigest()[:12] if (TOOL_DIR / VOICE["ref"]).exists() else ""
+    tag = lambda text: hashlib.sha256(json.dumps([VOICE, ref, text], ensure_ascii=False).encode()).hexdigest()[:20]
+    found = lambda h: next((p for p in (vdir / f"{h}.mp3", vdir / f"{h}.wav") if p.exists()), None)
+    # 브리핑을 먼저 녹음해 중간에 끊겨도 가장 쓸모 있는 대사가 남게 한다
+    missing = sorted({tag(t): t for t in lines.values() if not found(tag(t))}.items(), key=lambda kv: kv[1] != lines.get("boot"))
+    if missing:
+        print(f"안내 음성 {len(missing)}개를 녹음합니다. 처음에는 모델 약 4.5GB를 받습니다. 빨리 열려면 --no-voice")
+        req = {"out": str(vdir), "items": [{"key": k, "text": t} for k, t in missing], "progress": os.environ.get("BRAIN_PROGRESS_FILE")}
+        # 모델 라이브러리가 표준 오류에 내는 경고와 내려받기 막대는 숨기고 "녹음 N/M" 줄만 보여 준다. 실패하면 마지막 몇 줄을 보여 준다
+        tail: list[str] = []
+        try:
+            with subprocess.Popen(["uv", "run", "--quiet", "--script", str(TOOL_DIR / "voice.py")], stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as proc:
+                proc.stdin.write(json.dumps(req, ensure_ascii=False)); proc.stdin.close()
+                for line in proc.stderr:
+                    if line.startswith("녹음 "):
+                        print(line.rstrip(), flush=True)
+                    tail = (tail + [line.rstrip()])[-5:]
+            if proc.returncode:
+                raise subprocess.CalledProcessError(proc.returncode, "voice.py")
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"안내 음성을 다 만들지 못했습니다. 녹음된 것만 넣습니다 ({type(e).__name__})", *tail, sep="\n")
+    # 같은 문장을 말하는 노트가 많아 소리는 한 벌만 넣고 키는 그 소리를 가리키게 한다
+    keys, clips = {}, {}
+    for key, text in lines.items():
+        h = tag(text)
+        p = found(h)
+        if p:
+            keys[key] = h
+            clips.setdefault(h, ("audio/mpeg;base64," if p.suffix == ".mp3" else "audio/wav;base64,") + base64.b64encode(p.read_bytes()).decode("ascii"))
+    return {"keys": keys, "clips": clips}
 
 
 def cmd_visualize(args) -> int:
@@ -1247,10 +1446,22 @@ def cmd_visualize(args) -> int:
         print("보여 줄 vault가 없습니다 (brain vault list)")
         return 1
     tpl = (TOOL_DIR / "graph.html").read_text(encoding="utf-8")
-    data = json.dumps(graph_data(vs), ensure_ascii=False).replace("</", "<\\/")
+    g = graph_data(vs)
+    if not args.no_voice:
+        try:
+            waiting = len(pending())
+        except (OSError, ValueError, KeyError):
+            waiting = 0
+        g["voice"] = voice_clips(voice_lines(g, waiting, datetime.now().hour))
+    data = json.dumps(g, ensure_ascii=False).replace("</", "<\\/")
     js = "\n".join(vendor(n).decode("utf-8").replace("</script", "<\\/script") for n in VENDOR if n.endswith(".js"))
     font = base64.b64encode(vendor("PretendardVariable.woff2")).decode("ascii")
-    html = tpl.replace("/*FONT*/", font).replace("/*VENDOR*/", js).replace("/*DATA*/null", data)
+    try:
+        bg = base64.b64encode(vendor("carina-eso1208a.jpg")).decode("ascii")
+    except (OSError, RuntimeError) as e:
+        print(f"배경 사진을 받지 못해 배경 없이 그립니다 ({e})")
+        bg = ""
+    html = tpl.replace("/*FONT*/", font).replace("/*BG*/", bg).replace("/*VENDOR*/", js).replace("/*DATA*/null", data)
     out = Path(args.out) if args.out else Path(tempfile.gettempdir()) / "brain-graph.html"
     out.write_text(html, encoding="utf-8")
     print(f"그래프: {out}")
@@ -1945,6 +2156,7 @@ def main() -> int:
     s.add_argument("--vault")
     s.add_argument("--out")
     s.add_argument("--no-open", action="store_true")
+    s.add_argument("--no-voice", action="store_true", help="안내 음성을 넣지 않는다")
     s.set_defaults(func=cmd_visualize)
     sub.add_parser("index", help="INDEX.md 다시 생성").set_defaults(func=cmd_index)
     sub.add_parser("lint", help="노트 형식, 깨진 링크, 미해결 충돌 검사").set_defaults(func=cmd_lint)

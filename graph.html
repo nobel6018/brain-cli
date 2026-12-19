@@ -26,7 +26,29 @@
     border:1px solid var(--line); font-size:13px; color:var(--text); display:none; max-width:340px; }
   #tip i { font-style:normal; color:var(--mute); margin-left:6px; }
   #nogl { position:fixed; inset:0; display:none; place-items:center; color:var(--mute); padding:24px; text-align:center; }
-  .glass { background:var(--panel); border:1px solid var(--line); -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px); }
+  #hud { position:fixed; inset:0; width:100%; height:100%; pointer-events:none; z-index:1; }
+  /* 유리: 위가 조금 밝은 반투명 판, 안쪽 윗선 하이라이트. 테두리는 포인터 근처만 빛난다(--mx, --my) */
+  .glass { position:relative; background:linear-gradient(180deg, rgba(190,215,255,.075), rgba(190,215,255,.02)), rgba(6,10,20,.5);
+    border:1px solid rgba(160,190,240,.14); -webkit-backdrop-filter:blur(16px) saturate(140%); backdrop-filter:blur(16px) saturate(140%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.07), 0 12px 32px rgba(0,0,0,.35); }
+  .glass::before { content:""; position:absolute; inset:-1px; border-radius:inherit; padding:1px; pointer-events:none; opacity:var(--lit, 0); transition:opacity .25s ease;
+    background:radial-gradient(240px circle at var(--mx, -999px) var(--my, -999px), rgba(150,225,255,.85), rgba(150,225,255,0) 70%);
+    -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite:xor; mask:linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+  /* 계기판 카드 */
+  #gauges { position:fixed; top:16px; right:16px; z-index:3; display:flex; gap:10px; pointer-events:none; }
+  .card { width:158px; padding:12px 14px 12px; border-radius:16px; display:flex; flex-direction:column; pointer-events:auto; }
+  .card h4 { margin:0; font-size:12px; font-weight:500; color:#b8c3dc; letter-spacing:.01em; line-height:1.3; }
+  .card .gz { height:46px; margin:8px 0 2px; display:flex; align-items:flex-end; justify-content:center; }
+  .card .gz svg { display:block; }
+  .card .big { font-size:30px; font-weight:300; letter-spacing:-.03em; line-height:1; color:#f4f7ff; font-variant-numeric:tabular-nums; text-align:center; }
+  .card .big small { font-size:12px; font-weight:400; color:var(--mute); margin-left:4px; letter-spacing:0; }
+  .card .sub { font-size:11px; color:var(--mute); text-align:center; margin-top:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  body.panel-open #gauges { opacity:0; pointer-events:none; } #gauges { transition:opacity .25s ease; }
+  .dials { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin-top:14px; }
+  .dial { border-radius:12px; padding:9px 8px 8px; text-align:center; }
+  .dial b { display:block; font-size:24px; font-weight:300; letter-spacing:-.03em; line-height:1.05; font-variant-numeric:tabular-nums; color:#f4f7ff; }
+  .dial span { display:block; font-size:11px; color:var(--mute); margin-top:2px; }
+  .dial svg { display:block; margin:0 auto 2px; }
   .bar { position:fixed; top:16px; left:16px; z-index:4; display:flex; flex-direction:column; gap:6px; width:min(400px, calc(100vw - 32px)); }
   .bar input { width:100%; height:44px; padding:0 14px; border-radius:10px; color:var(--text); font:16px var(--sans); outline:none; }
   .bar input:focus { border-color:var(--accent); }
@@ -49,12 +71,24 @@
   #key .types { display:flex; flex-wrap:wrap; gap:4px 12px; max-width:420px; margin-bottom:4px; }
   #key .types span { display:inline-flex; align-items:center; gap:6px; }
   #key .types em { font-style:normal; color:var(--mute); }
+  #key .credit { color:#7d849b; font-size:11px; margin-top:2px; }
   .dot { width:9px; height:9px; border-radius:50%; flex:none; display:inline-block; }
   .ctl { position:fixed; right:16px; bottom:16px; z-index:4; display:flex; gap:8px; transition:right .22s ease; }
+  .snd { display:inline-flex; align-items:center; gap:8px; }
+  .brief { position:relative; }
+  .brief.new::after { content:""; position:absolute; top:8px; right:8px; width:7px; height:7px; border-radius:50%; background:#f0be5a; }
+  .snd svg { width:18px; height:18px; }
+  .snd .off, .snd[aria-checked="true"] .off { display:none; }
+  .snd[aria-checked="false"] .off { display:inline; } .snd[aria-checked="false"] .on { display:none; }
+  .snd[aria-checked="false"] svg, .snd[aria-checked="false"] span { opacity:.55; }
+  .sw { position:relative; width:30px; height:18px; border-radius:9px; background:rgba(255,255,255,.14); transition:background .2s; }
+  .sw::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:#cfd6e2; transition:transform .2s; }
+  .snd[aria-checked="true"] .sw { background:#4f8fd6; }
+  .snd[aria-checked="true"] .sw::after { transform:translateX(12px); background:#fff; }
   .btn { min-height:44px; min-width:44px; padding:0 14px; border-radius:10px; color:var(--text); font:13px var(--sans); cursor:pointer; white-space:nowrap; }
   body.panel-open .ctl { right:calc(min(520px, 100vw) + 16px); }
   body.panel-open #key, body.panel-open .meta { display:none; }
-  #panel { position:fixed; top:0; right:0; bottom:0; width:min(520px, 100vw); z-index:5; background:rgba(4,6,12,.94);
+  #panel { position:fixed; top:0; right:0; bottom:0; width:min(520px, 100vw); z-index:5; background:linear-gradient(180deg, rgba(190,215,255,.06), rgba(190,215,255,0) 30%), rgba(4,7,15,.8); -webkit-backdrop-filter:blur(22px) saturate(140%); backdrop-filter:blur(22px) saturate(140%);
     border-left:1px solid var(--line); transform:translateX(100%); transition:transform .24s ease; display:flex; flex-direction:column; }
   #panel.open { transform:none; }
   #panel header { padding:22px 56px 14px 22px; border-bottom:1px solid var(--line); }
@@ -67,6 +101,8 @@
   .chip .dot { width:7px; height:7px; }
   .chip.warn { border-color:#f0a24a; color:#f0a24a; } .chip.err { border-color:#ff5f6d; color:#ff5f6d; }
   .desc { margin:14px 0 4px; font-size:15px; color:#dfe3ee; line-height:1.6; word-break:keep-all; }
+  .signal { margin:14px 0 0; padding:9px 12px; font-size:14px; line-height:1.55; color:#f3dca6; background:rgba(240,190,90,.08); border-left:2px solid rgba(240,190,90,.55); border-radius:4px; word-break:keep-all; }
+  .signal a { display:block; margin-top:6px; color:#f8e7bf; text-decoration:underline; text-underline-offset:3px; }
   table.fm { width:100%; border-collapse:collapse; margin:12px 0; font-size:12px; }
   table.fm td { border-top:1px solid var(--line); padding:5px 6px; vertical-align:top; word-break:break-word; }
   table.fm td:first-child { color:var(--mute); width:110px; }
@@ -83,7 +119,8 @@
     input, select, textarea { font-size:16px !important; }
     .bar { top:12px; left:12px; width:calc(100vw - 24px); }
     .tools { gap:6px; } .seg button { padding:0 4px; flex:1; } .seg button .n { display:none; } .tools .views { flex:2; } .tools .when { flex:4; }
-    .meta, #key { display:none; }
+    .meta, #key, #gauges { display:none; }
+    .dial b { font-size:20px; }
     .ctl { right:12px; bottom:calc(12px + env(safe-area-inset-bottom)); }
     body.panel-open .ctl { display:none; }
     #panel { top:auto; left:0; right:0; width:100%; height:58vh; height:58dvh; border-left:0; border-top:1px solid var(--line);
@@ -96,7 +133,9 @@
 </head>
 <body>
 <canvas id="gl" aria-label="노트 우주. 별을 누르면 노트가 열립니다"></canvas>
+<canvas id="hud" aria-hidden="true"></canvas>
 <div id="labels"></div>
+<div id="gauges"></div>
 <div id="tip"></div>
 <div id="nogl">이 브라우저에서는 WebGL2를 쓸 수 없어 우주를 그리지 못했습니다. 다른 브라우저로 열어 주세요.</div>
 <div class="bar"><input id="q" class="glass" placeholder="별 찾기 (초성 가능)" autocomplete="off" enterkeyhint="go" aria-label="노트 검색">
@@ -104,10 +143,10 @@
   <div class="tools"><div class="seg views" id="views" role="group" aria-label="성운 묶기"></div><div class="seg when" id="when" role="group" aria-label="기간"></div></div>
   <span class="meta" id="meta"></span></div>
 <div id="key"></div>
-<div class="ctl"><button id="home" class="btn glass">전체 보기</button></div>
+<div class="ctl"><button id="brief" class="btn glass brief" hidden title="브리핑 다시 듣기">브리핑</button><button id="snd" class="btn glass snd" role="switch" aria-checked="true" aria-label="소리 (안내 음성과 효과음)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8h3l4-3.5v11L6 12H3z" fill="currentColor"/><path class="on" d="M13 7.2a4 4 0 0 1 0 5.6M15.2 5a7 7 0 0 1 0 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path class="off" d="M13 7l5 6M18 7l-5 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>소리</span><i class="sw" aria-hidden="true"></i></button><button id="home" class="btn glass">전체 보기</button></div>
 <aside id="panel" aria-label="노트 내용"><button class="close" id="close" aria-label="닫기">×</button>
-  <header><h1 id="p-title"></h1><div class="sub" id="p-sub"></div><div class="chips" id="p-chips"></div></header>
-  <div class="scroll" id="p-scroll"><p class="desc" id="p-desc"></p><table class="fm" id="p-fm"></table><div class="md" id="p-body"></div>
+  <header><h1 id="p-title"></h1><div class="sub" id="p-sub"></div><div class="dials" id="p-dials"></div><div class="chips" id="p-chips"></div></header>
+  <div class="scroll" id="p-scroll"><p class="signal" id="p-signal" role="note"></p><p class="desc" id="p-desc"></p><table class="fm" id="p-fm"></table><div class="md" id="p-body"></div>
     <h3 class="sec">이 노트를 가리키는 노트</h3><div class="back" id="p-back"></div></div>
 </aside>
 
@@ -118,7 +157,7 @@ void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
 <script type="x-shader" id="fs-sky">
 precision highp sampler3D;
 varying vec2 vUv;
-uniform mat4 uInvP; uniform mat4 uCamW; uniform sampler3D uNoise;
+uniform mat4 uInvP; uniform mat4 uCamW; uniform sampler3D uNoise; uniform float uSkyAmt;
 void main() {
   vec4 v = uInvP * vec4(vUv * 2.0 - 1.0, 1.0, 1.0); v /= v.w;
   vec3 rd = normalize((uCamW * vec4(v.xyz, 0.0)).xyz);
@@ -129,7 +168,7 @@ void main() {
   vec3 c = mix(vec3(0.035, 0.05, 0.1), vec3(0.13, 0.1, 0.085), smoothstep(0.35, 0.75, n));
   vec3 col = c * band * (0.8 + n * 2.4) * (1.0 - 0.75 * lane * band);
   col += vec3(0.004, 0.005, 0.01) + vec3(0.015, 0.008, 0.02) * exp(-b * b * 2.0);
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(col * uSkyAmt, 1.0);
 }
 </script>
 <script type="x-shader" id="fs-vol">
@@ -193,7 +232,7 @@ void main() {
       // 별이 모인 곳의 빛은 둘레 먼지를 걷어 낸다: 밀도가 높은 성운 몸통에는 먼지 띠가 옅다
       dust *= 1.0 - 0.7 * smoothstep(0.15, 0.6, f.a);
       float glow = dens * (0.16 + 1.4 * fil);
-      vec3 hue = max(mix(vec3(dot(f.rgb, vec3(0.2126, 0.7152, 0.0722))), f.rgb, 1.3), 0.0);
+      vec3 hue = max(mix(vec3(dot(f.rgb, vec3(0.2126, 0.7152, 0.0722))), f.rgb, 1.6), 0.0);
       vec3 em = mix(vec3(0.05, 0.12, 0.3), hue * 1.8, smoothstep(0.04, 0.4, dens)) * glow * (0.6 + 0.3 * dens);
       float dh = length(p - uSel);
       em += uSelCol * (uSelI * glow * 2.2 / (1.0 + dh * dh * 0.035));
@@ -315,6 +354,20 @@ void main() {
 varying float vA; uniform vec3 uCol;
 void main() { vec2 p = gl_PointCoord * 2.0 - 1.0; float r2 = dot(p, p); if (r2 > 1.0) discard; gl_FragColor = vec4(uCol * vA * exp(-r2 * 3.0), 1.0); }
 </script>
+<script type="x-shader" id="vs-grid">
+attribute float aR; attribute float aK; attribute float aAng; varying float vR; varying float vK; varying float vD; varying float vAng;
+void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; vR = aR; vK = aK; vD = -mv.z; vAng = aAng; }
+</script>
+<script type="x-shader" id="fs-grid">
+uniform vec3 uCol; uniform float uA, uTime, uSweep;
+varying float vR; varying float vK; varying float vD; varying float vAng;
+void main() {
+  // 가운데서 멀어질수록 옅어지고, 한 바퀴 도는 탐지선이 지나간 자리가 잠깐 밝다
+  float sw = exp(-fract(vAng / 6.28318 - uTime * 0.035) * 9.0) * uSweep;
+  float a = uA * (0.35 + 0.65 * vK) * (1.0 + sw * 5.0) * (1.0 - smoothstep(0.55, 1.0, vR)) * smoothstep(3.0, 30.0, vD);
+  gl_FragColor = vec4(uCol * a, 1.0);
+}
+</script>
 <script type="x-shader" id="vs-bg">
 attribute float aSize; attribute vec3 aColor; attribute float aPh; varying vec3 vCol; uniform float uPr, uTime, uMotion;
 void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; gl_PointSize = aSize * uPr;
@@ -359,20 +412,42 @@ void main() { float s = 0.0, wsum = 0.0;
   float v = bm ? (bp ? -4.0 : prev) : (bp || uRate > 0.999 ? m : mix(prev, m, m > prev ? uRate : uRateDown));
   gl_FragColor = vec4(v, 0.0, 0.0, 1.0); }
 </script>
+<script type="x-shader" id="fs-rays">
+// 빛줄기: 흐린 밝은 부분을 광원(가장 큰 성운의 중심) 쪽으로 거슬러 모은다. 화면의 1/4 해상도에서 계산해 최종 패스가 늘려 쓴다
+varying vec2 vUv; uniform sampler2D uB1, uB2; uniform vec2 uLight, uRes;
+void main() {
+  vec2 dl = (vUv - uLight) * (0.9 / 30.0); vec2 p = vUv - dl * fract(sin(dot(vUv * uRes, vec2(12.9898, 78.233))) * 43758.5453);
+  vec3 r = vec3(0.0); float w = 1.0;
+  for (int i = 0; i < 30; i++) { p -= dl; r += (texture2D(uB1, p).rgb + texture2D(uB2, p).rgb) * w; w *= 0.955; }
+  gl_FragColor = vec4(r * 0.11 * vec3(0.85, 0.95, 1.15), 1.0);
+}
+</script>
 <script type="x-shader" id="fs-final">
 varying vec2 vUv;
-uniform sampler2D uScene, uB1, uB2, uAdapt; uniform float uExp, uTime, uGrain, uBloom, uAspect, uKey; uniform vec2 uRes;
+uniform sampler2D uScene, uB1, uB2, uAdapt, uRayTex, uBg, uVolT; uniform float uExp, uTime, uGrain, uBloom, uAspect, uKey, uRays, uBgAmt, uBgAspect, uBgScale; uniform vec2 uRes, uBgOff;
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 void main() {
   vec2 uv = vUv; vec2 cc = uv - 0.5; float ca = dot(cc, cc) * 0.012;
   vec3 col = vec3(texture2D(uScene, uv - cc * ca).r, texture2D(uScene, uv).g, texture2D(uScene, uv + cc * ca).b);
-  col += (texture2D(uB1, uv).rgb * 0.3 + texture2D(uB2, uv).rgb * 0.4) * uBloom;
+  col += (texture2D(uB1, uv).rgb * 0.42 + texture2D(uB2, uv).rgb * 0.62) * uBloom;
+  col += texture2D(uRayTex, uv).rgb * uRays;
   // 자동 노출: 성운 안으로 들어가 화면이 밝아지면 노출을 낮춘다
   col *= uExp * clamp(uKey / exp(texture2D(uAdapt, vec2(0.5)).r), 0.2, 1.25);
   col = aces(col);
   float lu = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col *= mix(vec3(0.84, 0.97, 1.12), vec3(1.06, 1.0, 0.92), smoothstep(0.05, 0.7, lu));
   col = mix(col, col * col * (3.0 - 2.0 * col), 0.3);
+  // 배경 사진: 노출과 톤매핑이 끝난 뒤에 스크린 블렌드로 깐다. 그래서 사진이 노출을 끌어내려 노드를 어둡게 하지 않고,
+  // 밝은 별과 성운 앞에서는 저절로 물러난다. 브레인 성운의 먼지(볼륨 투과율)가 사진을 가린다
+  if (uBgAmt > 0.001) {
+    vec2 k = uAspect > uBgAspect ? vec2(1.0, uBgAspect / uAspect) : vec2(uAspect / uBgAspect, 1.0);
+    vec2 bu = (uv - 0.5) * k * uBgScale + 0.5 + uBgOff;
+    // 사진의 작은 별은 노트 별과 헷갈린다. 밉맵을 낮춰 읽어 작은 별은 뭉개고 가스 구조만 남긴다
+    vec3 bg = pow(texture(uBg, bu, 1.6).rgb, vec3(2.2));
+    bg = mix(vec3(dot(bg, vec3(0.2126, 0.7152, 0.0722))), bg, 0.85);
+    float veil = sqrt(texture2D(uVolT, uv).a);
+    col = 1.0 - (1.0 - col) * (1.0 - bg * uBgAmt * veil);
+  }
   float vig = smoothstep(1.25, 0.3, length(cc * vec2(uAspect * 0.85, 1.0))); col *= mix(0.55, 1.0, vig);
   col = pow(col, vec3(1.0 / 2.2));
   // 8비트로 내보내기 직전의 디더링: 두 난수의 합(삼각 분포)이라 부드러운 밝기 변화가 계단으로 끊기지 않는다
@@ -421,22 +496,9 @@ const isMajor = new Uint8Array(N); MAJOR.forEach(i => isMajor[i] = 1);
 const BUILT = /^\d{4}-\d\d-\d\d/.test(String(DATA.built || "")) ? String(DATA.built).slice(0, 10) : new Date().toISOString().slice(0, 10);
 const dayOf = s => Math.floor(Date.parse(s + "T00:00:00Z") / 864e5);
 const dateOf = d => new Date(d * 864e5).toISOString().slice(0, 10);
-const TODAY = dayOf(BUILT);
-const DATE_RE = /(?:^|[^\d])(20\d\d-[01]\d-[0-3]\d)(?!\d)/g;
-const when = NODES.map(n => {
-  const f = String((n.fm && n.fm.date) || "").slice(0, 10);
-  const ds = [...((n.desc || "") + " " + (n.body || "")).matchAll(DATE_RE)].map(m => m[1]).filter(x => x <= BUILT && !isNaN(dayOf(x))).sort();
-  const lastBody = ds.length ? dayOf(ds[ds.length - 1]) : -Infinity;
-  if (/^20\d\d-\d\d-\d\d$/.test(f) && f <= BUILT && !isNaN(dayOf(f))) return { day: dayOf(f), last: Math.max(dayOf(f), lastBody), src: "date" };
-  return ds.length ? { day: dayOf(ds[0]), last: lastBody, src: "body" } : { day: null, last: null, src: null };
-});
-for (let pass = 0; pass < 2; pass++) when.forEach((w, i) => {
-  if (w.day !== null) return;
-  const ds = [...adj[i]].map(j => when[j].day).filter(d => d !== null).sort((a, b) => a - b);
-  if (ds.length) when[i] = { day: ds[ds.length >> 1], last: ds[ds.length >> 1], src: "neighbor" };
-});
-{ const ds = when.map(w => w.day).filter(d => d !== null).sort((a, b) => a - b), mid = ds.length ? ds[ds.length >> 1] : TODAY;
-  when.forEach((w, i) => { if (w.day === null) when[i] = { day: mid, last: mid, src: "none" }; }); }
+const TODAY = Number.isFinite(DATA.today) ? DATA.today : dayOf(BUILT);
+// 시작일과 마지막 활동일은 brain.py(note_days)가 계산해 넣는다. 안내 음성의 숫자와 화면 숫자가 같은 계산에서 나오게
+const when = NODES.map(n => ({ day: n.day, last: n.last, src: n.src }));
 const age = Float32Array.from(when, w => Math.max(0, TODAY - w.last));
 // 밝기: 마지막 활동이 21일 지날 때마다 1/e
 const heat = Float32Array.from(age, a => Math.exp(-a / 21));
@@ -707,11 +769,16 @@ function bakeField(Lv) {
   return { A: tex3(A, S), W: tex3(WW, S) };
 }
 const T_BAKE0 = performance.now();
+// 배경 사진(용골자리 성운, ESO/T. Preibisch, CC BY 4.0). brain.py가 넣지 못했으면 빈 문자열이라 배경 없이 그린다
+const BG = { tex: null, amt: 0 };
+{ const src = "/*BG*/"; BG.src = src.length > 100;
+  if (BG.src) { const im = new Image(); im.onload = () => { const t = new THREE.Texture(im); t.colorSpace = THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.MirroredRepeatWrapping;
+    t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true; BG.tex = t; BG.aspect = im.width / im.height; wake(); }; im.src = "data:image/jpeg;base64," + src; } }
 const NOISE = noiseTex(64), FIELD = { type: bakeField(LAY.type), topic: bakeField(LAY.topic) };
 const BAKE_MS = performance.now() - T_BAKE0;
 
 const rtOpts = { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false };
-const RT = { vol: new THREE.WebGLRenderTarget(4, 4, rtOpts), scene: new THREE.WebGLRenderTarget(4, 4, rtOpts), bright: new THREE.WebGLRenderTarget(4, 4, rtOpts),
+const RT = { rays: new THREE.WebGLRenderTarget(4, 4, rtOpts), vol: new THREE.WebGLRenderTarget(4, 4, rtOpts), scene: new THREE.WebGLRenderTarget(4, 4, rtOpts), bright: new THREE.WebGLRenderTarget(4, 4, rtOpts),
   a: new THREE.WebGLRenderTarget(4, 4, rtOpts), b: new THREE.WebGLRenderTarget(4, 4, rtOpts), c: new THREE.WebGLRenderTarget(4, 4, rtOpts), d: new THREE.WebGLRenderTarget(4, 4, rtOpts),
   lum: new THREE.WebGLRenderTarget(32, 18, { ...rtOpts, type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }),
   ad0: new THREE.WebGLRenderTarget(1, 1, { ...rtOpts, type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }),
@@ -720,7 +787,7 @@ const quadScene = new THREE.Scene(), quadCam = new THREE.OrthographicCamera(-1, 
 const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); quad.frustumCulled = false; quadScene.add(quad);
 const passMat = (fs, uniforms, extra = {}) => new THREE.ShaderMaterial({ vertexShader: shader("vs-quad"), fragmentShader: shader(fs), uniforms, depthTest: false, depthWrite: false, ...extra });
 const M = {
-  sky: passMat("fs-sky", { uInvP: { value: new THREE.Matrix4() }, uCamW: { value: new THREE.Matrix4() }, uNoise: { value: NOISE } }),
+  sky: passMat("fs-sky", { uInvP: { value: new THREE.Matrix4() }, uCamW: { value: new THREE.Matrix4() }, uNoise: { value: NOISE }, uSkyAmt: { value: 1 } }),
   vol: passMat("fs-vol", { uA0: { value: null }, uW0: { value: null }, uA1: { value: null }, uW1: { value: null }, uNoise: { value: NOISE }, uMorph: { value: 0 },
     uWin: { value: new THREE.Vector4(0, 0, 0, 1) }, uInvP: { value: new THREE.Matrix4() }, uCamW: { value: new THREE.Matrix4() }, uCam: { value: new V3() }, uBox: { value: BOX },
     uTime: { value: 0 }, uGain: { value: 1 }, uNear: { value: 7 }, uSel: { value: new V3() }, uSelCol: { value: new THREE.Color() }, uSelI: { value: 0 } }, { defines: { STEPS: isMobile ? 36 : 48 } }),
@@ -729,7 +796,8 @@ const M = {
   blur: passMat("fs-blur", { uTex: { value: null }, uDir: { value: new THREE.Vector2() } }),
   lum: passMat("fs-lum", { uTex: { value: null }, uStep: { value: new THREE.Vector2() } }),
   adapt: passMat("fs-adapt", { uLum: { value: null }, uPrev: { value: null }, uRate: { value: 1 }, uRateDown: { value: 1 } }),
-  final: passMat("fs-final", { uAdapt: { value: null }, uKey: { value: 0.06 }, uScene: { value: null }, uB1: { value: null }, uB2: { value: null }, uExp: { value: 1.0 }, uTime: { value: 0 }, uGrain: { value: 0.03 }, uBloom: { value: 1 }, uAspect: { value: 1 }, uRes: { value: new THREE.Vector2() } }),
+  final: passMat("fs-final", { uAdapt: { value: null }, uKey: { value: 0.09 }, uScene: { value: null }, uB1: { value: null }, uB2: { value: null }, uExp: { value: 1.0 }, uTime: { value: 0 }, uGrain: { value: 0.03 }, uBloom: { value: 1 }, uAspect: { value: 1 }, uRes: { value: new THREE.Vector2() }, uRays: { value: 0 }, uRayTex: { value: null }, uBg: { value: null }, uVolT: { value: null }, uBgAmt: { value: 0 }, uBgAspect: { value: 1.5 }, uBgScale: { value: 0.8 }, uBgOff: { value: new THREE.Vector2() } }),
+  rays: passMat("fs-rays", { uB1: { value: null }, uB2: { value: null }, uLight: { value: new THREE.Vector2(0.5, 0.5) }, uRes: { value: new THREE.Vector2() } }),
 };
 function pass(mat, target) { quad.material = mat; renderer.setRenderTarget(target); renderer.render(quadScene, quadCam); }
 
@@ -802,6 +870,18 @@ const lineGeo = new THREE.BufferGeometry(), flowGeo = new THREE.BufferGeometry()
 const dustMat = additive("vs-dust", "fs-dust", { uCam: { value: new V3() }, uBox: { value: 34 }, uPx: { value: 500 }, uAmt: { value: 0.32 }, uCol: { value: new THREE.Color(0.85, 0.85, 1.0) } });
 { const n = isMobile ? 900 : 1600, r = rngOf(99), p = new Float32Array(n * 3); for (let i = 0; i < n * 3; i++) p[i] = r();
   const g = new THREE.BufferGeometry(); attr(g, "position", p, 3); const DUST = new THREE.Points(g, dustMat); DUST.frustumCulled = false; scene.add(DUST); }
+// HUD 바닥: 우주 아래에 깔린 극좌표 격자. 고리, 바퀴살, 바깥 눈금. 데이터가 아니라 공간의 크기와 아래쪽을 읽게 한다
+const gridMat = additive("vs-grid", "fs-grid", { uCol: { value: new THREE.Color(0.45, 0.85, 1.0) }, uA: { value: 0.16 }, uTime: { value: 0 }, uSweep: { value: RM ? 0 : 1 } });
+{
+  const RG = Math.max(BOX.x, BOX.z) * 1.25, Y = -BOX.y * 0.95, pos = [], R = [], K = [], A = [];
+  const seg = (a0, r0, a1, r1, k) => { pos.push(Math.cos(a0) * r0, Y, Math.sin(a0) * r0, Math.cos(a1) * r1, Y, Math.sin(a1) * r1); R.push(r0 / RG, r1 / RG); K.push(k, k); A.push(a0, a1); };
+  const NR = 8, SEGS = 160;
+  for (let j = 1; j <= NR; j++) { const r = RG * j / NR, k = j % 2 ? 0.35 : 1; for (let m = 0; m < SEGS; m++) seg(m / SEGS * Math.PI * 2, r, (m + 1) / SEGS * Math.PI * 2, r, k); }
+  for (let m = 0; m < 36; m++) { const a = m / 36 * Math.PI * 2; for (let j = 1; j < NR; j++) seg(a, RG * j / NR, a, RG * (j + 1) / NR, m % 3 ? 0.25 : 0.8); }
+  for (let m = 0; m < 180; m++) { const a = m / 180 * Math.PI * 2, L = m % 15 ? 0.012 : 0.03; seg(a, RG * (0.5 - L), a, RG * 0.5, 1); }
+  const g = new THREE.BufferGeometry(); attr(g, "position", new Float32Array(pos), 3); attr(g, "aR", new Float32Array(R), 1); attr(g, "aK", new Float32Array(K), 1); attr(g, "aAng", new Float32Array(A), 1);
+  const GRID = new THREE.LineSegments(g, gridMat); GRID.frustumCulled = false; scene.add(GRID);
+}
 
 // ---------- 상태: 고른 별, 검색, 기간 ----------
 let selected = -1, match = null, timeDays = null, timeSet = null, hoverI = -1;
@@ -954,7 +1034,12 @@ function stepCamera(now, dt) {
   }
   placeCamera();
 }
-function activity() { lastInput = performance.now(); driftK = 0; touched = true; }
+function activity() { lastInput = performance.now(); driftK = 0; touched = true; wake(); }
+// 2분 동안 아무 입력이 없으면 그리기를 멈춘다(표류, 반짝임 포함). 입력, 마우스 이동, 창 크기 변경이 깨운다
+const SLEEP_MS = RM ? 4000 : 120000;
+let sleeping = false, lastWake = performance.now(), volPasses = 0;
+function wake() { lastWake = performance.now(); if (!sleeping) return; sleeping = false; last = performance.now(); requestAnimationFrame(loop); }
+const canSleep = now => now - Math.max(lastInput, lastWake) > SLEEP_MS && !fly && !morphAnim && !visAnimating && !pulses.length && !dragging && !held.size;
 
 // ---------- 화면 좌표, 고르기 ----------
 const pv = new V3();
@@ -1053,6 +1138,7 @@ canvas.addEventListener("wheel", e => { e.preventDefault(); activity(); fly = nu
 canvas.addEventListener("pointerleave", () => hideTip());
 const tipEl = $("tip");
 function hover(x, y) {
+  wake();
   const i = matchMedia("(hover: hover)").matches ? pick(x, y, false) : -1;
   hoverI = i; starMat.uniforms.uHover.value = i; canvas.classList.toggle("hot", i >= 0);
   if (i < 0) { tipEl.style.display = "none"; return; }
@@ -1092,7 +1178,7 @@ function textW(text, weight, size) {
 }
 document.fonts && document.fonts.ready.then(() => { wcache.clear(); labelsDirty = true; });
 function measureChrome() {
-  chromeRects = [...document.querySelectorAll(".bar input, #res.on, .tools, #key, .ctl, #panel.open")].map(e => e.getBoundingClientRect()).filter(r => r.width > 0)
+  chromeRects = [...document.querySelectorAll(".bar input, #res.on, .tools, #key, .ctl, #panel.open, body:not(.panel-open) #gauges .card")].map(e => e.getBoundingClientRect()).filter(r => r.width > 0)
     .map(r => ({ x0: r.left - 6, y0: r.top - 6, x1: r.right + 6, y1: r.bottom + 6 }));
 }
 // 패널은 밀려 들어오는 중에 재면 화면 밖에 있다. 다 들어온 뒤 다시 잰다
@@ -1113,8 +1199,10 @@ function updateLabels() {
   if (match && selected < 0) [...match].sort((a, b) => deg[b] - deg[a]).slice(0, 14).forEach(i => starItem(i, "nb"));
   const namers = new Set(Lv.groups.map(g => g.namer));
   if (selected < 0) MAJOR.forEach(i => { if (starVisT[i] > 0.5 && !(namers.has(i) && !morphAnim)) starItem(i, "st"); });
+  const sg = selected >= 0 && screenOf(selected), hg = sg ? hudGeom(sg) : null;
   const placed = chromeRects.slice(), hit = r => r.x0 < 4 || r.y0 < 4 || r.x1 > W - 4 || r.y1 > H - 4 || placed.some(p => r.x0 < p.x1 && r.x1 > p.x0 && r.y0 < p.y1 && r.y1 > p.y0);
   const show = new Map();
+  if (hg) placed.push(hg.tag);
   for (const it of items) {
     if (it.cls === "cl") {
       const g = Lv.groups[it.c], p = Lv.center[it.c], s = project(p[0], p[1], p[2]); if (!s) continue;
@@ -1133,7 +1221,7 @@ function updateLabels() {
     const s = screenOf(it.i); if (!s) continue;
     const n = NODES[it.i], fs = sz[it.cls], padX = it.cls === "sel" ? 10 : 7, padY = it.cls === "sel" ? 13 : 9;
     const text = n.title.length > 34 && it.cls !== "sel" ? n.title.slice(0, 33) + "…" : n.title;
-    let w = textW(text, WEIGHT[it.cls], fs) + padX * 2 + (it.cls === "sel" ? 0 : 13), h = fs + padY, o = 5 + s.rad * 0.22;
+    let w = textW(text, WEIGHT[it.cls], fs) + padX * 2 + (it.cls === "sel" ? 0 : 13), h = fs + padY, o = it.cls === "sel" && hg ? hg.R0 + 40 : 5 + s.rad * 0.22;
     const sel = it.cls === "sel", cands = [[s.x + o, s.y - h / 2], [s.x - o - w, s.y - h / 2], [s.x - w / 2, s.y - o - h], [s.x - w / 2, s.y + o]];
     // 고른 별 이름은 늘 보여야 한다. 화면 안으로 밀어 넣되 별을 가리지 않는 자리를 먼저 고르고, 다 막히면 별 아래
     if (sel) { w = Math.min(w, W - 8); for (const c of cands) c[0] = Math.min(Math.max(c[0], 4), W - 4 - w);
@@ -1143,6 +1231,7 @@ function updateLabels() {
       const r = { x0: x, y0: y, x1: x + w, y1: y + h };
       if (hit(r) && !sel) continue;
       placed.push(r); show.set(it.key, { html: (it.cls === "sel" ? "" : '<i style="background:' + colorOf(n.type) + '"></i>') + esc(text), cls: it.cls, x, y, w, h });
+      if (sel && hg) placed.push(hg.ring);
       break;
     }
   }
@@ -1197,7 +1286,15 @@ function open(id, o = {}) {
   if (n.conflict) chips.push('<span class="chip err">충돌 미해결</span>');
   if (n.stale) chips.push('<span class="chip warn">' + esc(n.stale) + "</span>");
   $("p-chips").innerHTML = chips.join("");
+  const maxDeg = deg[BY_DEG[0]] || 1, maxBack = Math.max(1, ...back.map(b => b.length));
+  $("p-dials").innerHTML = [[deg[i], "연결", Math.sqrt(deg[i] / maxDeg)], [agoOf(age[i]), "마지막 활동", heat[i]], [back[i].length, "가리키는 노트", Math.sqrt(back[i].length / maxBack)]]
+    .map(([v, t, f]) => '<div class="dial glass">' + tickArc(f, 96, 30, 22) + "<b>" + esc(v) + "</b><span>" + t + "</span></div>").join("");
+  hudPulse(i); scanReport(i);
   $("p-desc").textContent = n.desc || ""; $("p-desc").style.display = n.desc ? "" : "none";
+  const ref = n.signal_ref && index.has(n.signal_ref) ? NODES[index.get(n.signal_ref)] : null;
+  $("p-signal").innerHTML = esc(n.signal || "") + (ref ? ' <a href="#" data-id="' + esc(ref.id) + '">' + dotHtml(ref.type) + esc(ref.title) + "</a>" : "");
+  $("p-signal").style.display = n.signal ? "" : "none";
+  $("p-signal").querySelectorAll("a").forEach(a => a.addEventListener("click", e => { e.preventDefault(); open(a.dataset.id); }));
   $("p-fm").innerHTML = Object.entries(n.fm || {}).filter(([k]) => k !== "title" && k !== "description")
     .map(([k, v]) => "<tr><td>" + esc(k) + "</td><td>" + esc(Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : v) + "</td></tr>").join("");
   renderBody(n);
@@ -1257,7 +1354,7 @@ function setView(name) {
   const from = morph, to = morphOf(name), ms = RM ? 0 : 1400;
   if (!ms) morph = to; else morphAnim = { t0: performance.now(), ms, from, to };
   document.querySelectorAll("#views button").forEach(b => b.setAttribute("aria-pressed", b.dataset.view === name ? "true" : "false"));
-  writeHash(false); renderKey(); refresh();
+  writeHash(false); renderKey(); refresh(); sfx("view");
   if (selected >= 0) { const i = selected; flyTo(targetPos(i, to), cam.radius, { ms: ms || 0, bump: 0.15 }); }
   else { HOME.target.set(...CUR().centroid); HOME.radius = homeFit(); flyTo(HOME.target, HOME.radius, { ms: ms ? ms + 300 : 0, phi: HOME_PHI(), bump: 0.12 }); }
 }
@@ -1282,7 +1379,7 @@ function setWindow(d) {
   timeSet = timeDays ? new Set([...Array(N).keys()].filter(i => age[i] <= timeDays)) : null;
   winT.set(timeDays === 7 ? 1 : 0, timeDays === 14 ? 1 : 0, timeDays === 30 ? 1 : 0, timeDays ? 0 : 1);
   document.querySelectorAll("#when button").forEach(b => b.setAttribute("aria-pressed", (+b.dataset.days || null) === timeDays ? "true" : "false"));
-  refresh();
+  refresh(); sfx("win");
 }
 $("when").addEventListener("click", e => { const b = e.target.closest("button"); if (b) setWindow(+b.dataset.days || null); });
 $("home").onclick = () => { activity(); retreat(); };
@@ -1294,11 +1391,216 @@ function renderKey() {
     + "<div>별 크기는 연결 수, 밝기와 십자 광선은 최근 활동</div>"
     + "<div>" + (topic ? "성운 하나가 링크로 묶인 주제 하나. 밝은 곳은 최근에 쓴 노트가 모인 곳" : "성운 하나가 타입 하나. 밝은 곳은 최근에 쓴 노트가 모인 곳") + "</div>"
     + "<div>빛의 줄기는 링크, 흐르는 빛은 인용된 노트에서 인용한 노트로</div>"
-    + "<div>끌기 돌리기, 휠 확대, WASD 이동(Shift 빠르게)</div>";
+    + "<div>끌기 돌리기, 휠 확대, WASD 이동(Shift 빠르게)</div>"
+    + (BG.src ? '<div class="credit">배경: 용골자리 성운, ESO/T. Preibisch (CC BY 4.0)</div>' : "");
   measureChrome();
 }
 renderKey();
 $("meta").textContent = DATA.vaults.map(v => v.title).join(", ") + " | 노트 " + N + "개 | 연결 " + LINKS.length + "개 | " + DATA.built;
+
+// ---------- 계기판: 눈금 호, 스파크라인 ----------
+const HUD_C = [140, 228, 255];
+const rgba = (c, a) => "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + a + ")";
+// 위로 볼록한 호에 눈금 n개. frac까지 밝힌다. colors를 주면 눈금마다 그 색
+function tickArc(frac, w, h, n, colors) {
+  // 호의 꼭대기가 y=2, 양 끝이 (3, h-12)와 (w-3, h-12)를 지나는 원. 눈금은 안쪽(아래)으로 9px까지
+  const hw = w / 2 - 3, dh = h - 14, R = (hw * hw + dh * dh) / (2 * dh), cx = w / 2, cy = 2 + R, ph = Math.asin(hw / R), a0 = -Math.PI / 2 - ph, a1 = -Math.PI / 2 + ph;
+  let out = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '">';
+  for (let k = 0; k < n; k++) {
+    const t = n > 1 ? k / (n - 1) : 0, a = a0 + (a1 - a0) * t, on = colors ? true : t <= frac + 1e-6, L = k % 5 === 0 ? 9 : 6;
+    const c = colors ? colors[k] : on ? "rgb(" + HUD_C.join(",") + ")" : "rgba(255,255,255,.16)";
+    out += '<line x1="' + (cx + Math.cos(a) * R).toFixed(1) + '" y1="' + (cy + Math.sin(a) * R).toFixed(1) + '" x2="' + (cx + Math.cos(a) * (R - L)).toFixed(1) + '" y2="' + (cy + Math.sin(a) * (R - L)).toFixed(1)
+      + '" stroke="' + c + '" stroke-width="1.6" stroke-linecap="round"' + (on && !colors ? ' opacity="' + (0.55 + 0.45 * t / Math.max(frac, 1e-3)).toFixed(2) + '"' : "") + "/>";
+  }
+  return out + "</svg>";
+}
+function spark(vals, w, h) {
+  const mx = Math.max(1, ...vals), pts = vals.map((v, k) => [k / (vals.length - 1) * (w - 8) + 4, h - 6 - v / mx * (h - 14)]);
+  const d = pts.map((p, k) => (k ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" "), e = pts[pts.length - 1];
+  return '<svg width="' + w + '" height="' + h + '"><path d="M4 ' + (h - 6) + " H" + (w - 4) + '" stroke="rgba(255,255,255,.14)" stroke-dasharray="2 3"/>'
+    + '<path d="' + d + '" fill="none" stroke="rgb(' + HUD_C.join(",") + ')" stroke-width="1.5" stroke-linejoin="round" opacity=".9"/>'
+    + '<circle cx="' + e[0].toFixed(1) + '" cy="' + e[1].toFixed(1) + '" r="3" fill="#fff"/><circle cx="' + e[0].toFixed(1) + '" cy="' + e[1].toFixed(1) + '" r="7" fill="rgb(' + HUD_C.join(",") + ')" opacity=".25"/></svg>';
+}
+// 우측 위 카드 3장: 노트 수(눈금 색은 타입 비율), 최근 7일 비율, 30일 하루별 활동
+const GAUGE = (() => {
+  const n7 = inWindow(7), n30 = inWindow(30), days = Array(30).fill(0);
+  for (let i = 0; i < N; i++) { const a = Math.round(age[i]); if (a < 30) days[29 - a]++; }
+  const busiest = days.indexOf(Math.max(...days)), TN = 40, cols = [];
+  let acc = 0; TYPES.forEach(t => { acc += typeCount[t]; while (cols.length < Math.round(acc / N * TN)) cols.push(colorOf(t)); });
+  while (cols.length < TN) cols.push(colorOf(TYPES[TYPES.length - 1]));
+  return [
+    { title: "노트", gz: tickArc(1, 128, 44, TN, cols), val: N, unit: "개", sub: "연결 " + LINKS.length.toLocaleString() + " | vault " + DATA.vaults.length },
+    { title: "최근 7일 활동", gz: tickArc(n7 / N, 128, 44, 31), val: n7, unit: "개", sub: Math.round(n7 / N * 100) + "% | 30일 " + n30 },
+    { title: "30일 하루별 활동", gz: spark(days, 128, 44), val: days[29], unit: "오늘", sub: "가장 바쁜 날 " + dateOf(TODAY - (29 - busiest)).slice(5) + ", " + days[busiest] + "개" },
+  ];
+})();
+$("gauges").innerHTML = GAUGE.map(g => '<div class="card glass"><h4>' + esc(g.title) + '</h4><div class="gz">' + g.gz + '</div><div class="big"><span data-to="' + g.val + '">' + (RM ? g.val.toLocaleString() : 0) + "</span><small>" + esc(g.unit) + '</small></div><div class="sub">' + esc(g.sub) + "</div></div>").join("");
+function countUp(ms) {
+  const els = [...document.querySelectorAll("#gauges [data-to]")], t0 = performance.now();
+  const tick = now => { const u = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - u, 3); els.forEach(el => el.textContent = Math.round(+el.dataset.to * e).toLocaleString()); if (u < 1) requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+}
+
+// ---------- HUD: 고른 별 둘레의 눈금 링, 파동, 스캔 태그, 이웃 조준선, 첫 화면의 부팅 링 ----------
+const hudEl = $("hud"), hctx = hudEl.getContext("2d");
+let hudClear = true, hudOpenT = 0, introT = -1;
+const pulses = [];
+// 고른 별 HUD의 크기와 스캔 태그 자리. 이름표 배치도 이 값으로 링과 태그를 피한다
+function hudGeom(s, k = 1) {
+  const R0 = Math.max(38, s.rad * 1.4) * (0.7 + 0.3 * k), a = -Math.PI * 0.75, ex = s.x + Math.cos(a) * (R0 + 22), ey = s.y + Math.sin(a) * (R0 + 22);
+  const bx = ex - 34 * k, by = ey - 34 * k, tx = bx - 46 * k;
+  return { x: s.x, y: s.y, R0, ex, ey, bx, by, tx, ring: { x0: s.x - R0 - 44, y0: s.y - R0 - 44, x1: s.x + R0 + 44, y1: s.y + R0 + 44 }, tag: { x0: tx - 140, y0: by - 20, x1: bx + 4, y1: by + 18 } };
+}
+function hudPulse(i) { hudOpenT = performance.now(); if (!RM) pulses.push({ i, t0: performance.now() + 250 }); }
+function ring(x, y, r, a, lw, a0 = 0, a1 = Math.PI * 2) { hctx.beginPath(); hctx.arc(x, y, r, a0, a1); hctx.strokeStyle = rgba(HUD_C, a); hctx.lineWidth = lw; hctx.stroke(); }
+function ticks(x, y, r, n, len, rot, a, every = 6) {
+  hctx.beginPath();
+  for (let k = 0; k < n; k++) { const t = rot + k / n * Math.PI * 2, L = k % every ? len : len * 2.2, c = Math.cos(t), s = Math.sin(t); hctx.moveTo(x + c * r, y + s * r); hctx.lineTo(x + c * (r + L), y + s * (r + L)); }
+  hctx.strokeStyle = rgba(HUD_C, a); hctx.lineWidth = 1; hctx.stroke();
+}
+function brackets(x, y, r, a, rot = 0) {
+  hctx.beginPath();
+  for (let k = 0; k < 4; k++) { const t = rot + k * Math.PI / 2 + Math.PI / 4; hctx.moveTo(x + Math.cos(t - 0.32) * r, y + Math.sin(t - 0.32) * r); hctx.arc(x, y, r, t - 0.32, t + 0.32); }
+  hctx.strokeStyle = rgba(HUD_C, a); hctx.lineWidth = 1.4; hctx.stroke();
+}
+function drawHud(now) {
+  const intro = introT >= 0 && now - introT < 4600, active = selected >= 0 || hoverI >= 0 || pulses.length || intro;
+  if (!active) { if (!hudClear) { hctx.clearRect(0, 0, W, H); hudClear = true; } return; }
+  hctx.clearRect(0, 0, W, H); hudClear = false;
+  const T = ambT;
+  if (intro) {
+    const u = (now - introT) / 4600, cx = W / 2, cy = H / 2, R = Math.min(W, H) * 0.34, draw = 1 - Math.pow(1 - Math.min(1, u * 2.2), 3), fade = 1 - sstep(0.55, 1, u);
+    ring(cx, cy, R, 0.5 * fade, 1, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * draw);
+    ring(cx, cy, R * 1.06, 0.3 * fade, 2, -Math.PI / 2 + T * 0.3, -Math.PI / 2 + T * 0.3 + Math.PI * 0.5 * draw);
+    ring(cx, cy, R * 1.06, 0.3 * fade, 2, Math.PI / 2 + T * 0.3, Math.PI / 2 + T * 0.3 + Math.PI * 0.5 * draw);
+    ticks(cx, cy, R * 0.93, Math.round(120 * draw), 4, -Math.PI / 2 - T * 0.05, 0.4 * fade, 10);
+    hctx.font = '500 12px Pretendard, sans-serif'; hctx.textAlign = "center"; hctx.fillStyle = rgba(HUD_C, 0.8 * fade);
+    hctx.fillText("BRAIN  " + Math.round(N * draw).toLocaleString() + " NOTES  " + Math.round(LINKS.length * draw).toLocaleString() + " LINKS", cx, cy + R + 28);
+  }
+  for (let k = pulses.length - 1; k >= 0; k--) {
+    const p = pulses[k], u = (now - p.t0) / 1300; if (u < 0) continue; if (u >= 1) { pulses.splice(k, 1); continue; }
+    const s = screenOf(p.i); if (!s) continue;
+    for (const d of [0, 0.18]) { const v = Math.max(0, u - d) / (1 - d); if (v <= 0) continue; ring(s.x, s.y, 20 + (1 - Math.pow(1 - v, 3)) * 190, 0.55 * (1 - v), 1.5); }
+  }
+  if (selected >= 0) {
+    const s = screenOf(selected);
+    if (s) {
+      const k = RM ? 1 : 1 - Math.pow(1 - Math.min(1, (now - hudOpenT) / 700), 3), G = hudGeom(s, k), R0 = G.R0, x = s.x, y = s.y;
+      ring(x, y, R0, 0.5 * k, 1);
+      ticks(x, y, R0 + 7, 72, 3.5, T * 0.12, 0.55 * k);
+      ring(x, y, R0 + 22, 0.75 * k, 2, -T * 0.45, -T * 0.45 + 1.15 * k);
+      ring(x, y, R0 + 22, 0.75 * k, 2, -T * 0.45 + Math.PI, -T * 0.45 + Math.PI + 1.15 * k);
+      ring(x, y, R0 + 30, 0.2 * k, 1);
+      hctx.beginPath();
+      for (let q = 0; q < 4; q++) { const t = q * Math.PI / 2, r = R0 + 36, c = Math.cos(t), sn = Math.sin(t); hctx.moveTo(x + c * r, y + sn * r); hctx.lineTo(x + c * (r + 7) - sn * 4, y + sn * (r + 7) + c * 4); hctx.lineTo(x + c * (r + 7) + sn * 4, y + sn * (r + 7) - c * 4); hctx.closePath(); }
+      hctx.fillStyle = rgba(HUD_C, 0.6 * k); hctx.fill();
+      // 스캔 태그: 왼쪽 위로 꺾은 선 끝에 번호, 타입, 연결 수
+      const { ex, ey, bx, by, tx } = G;
+      hctx.beginPath(); hctx.moveTo(ex, ey); hctx.lineTo(bx, by); hctx.lineTo(tx, by); hctx.strokeStyle = rgba(HUD_C, 0.6 * k); hctx.lineWidth = 1; hctx.stroke();
+      hctx.textAlign = "right"; hctx.fillStyle = rgba(HUD_C, 0.95 * k); hctx.font = '600 11px Pretendard, sans-serif';
+      hctx.fillText("SCAN " + String(selected + 1).padStart(3, "0"), tx - 6, by - 4);
+      hctx.fillStyle = "rgba(225,235,250," + (0.85 * k) + ")"; hctx.font = '500 12px Pretendard, sans-serif';
+      hctx.fillText(koOf(NODES[selected].type) + " | 연결 " + deg[selected], tx - 6, by + 12);
+      for (const l of shownLabels) if (l.cls === "nb") { const j = +l.key.slice(1), t = screenOf(j); if (t) brackets(t.x, t.y, Math.max(7, t.rad * 1.3) + 3, 0.55 * k, T * 0.2); }
+    }
+  }
+  if (hoverI >= 0 && hoverI !== selected) { const s = screenOf(hoverI); if (s) { brackets(s.x, s.y, Math.max(10, s.rad * 1.5) + 6, 0.85, T * 0.8); ring(s.x, s.y, Math.max(10, s.rad * 1.5) + 12, 0.18, 1); } }
+}
+
+// 유리 테두리: 포인터 하나가 모든 카드의 광원이다. 프레임당 한 번만 잰다
+if (matchMedia("(hover: hover)").matches) {
+  let px = -1e4, py = -1e4, queued = false;
+  const lightGlass = () => { queued = false; document.querySelectorAll(".glass").forEach(el => { const r = el.getBoundingClientRect(); if (!r.width) return;
+    const x = px - r.left, y = py - r.top, dx = Math.max(0, -x, x - r.width), dy = Math.max(0, -y, y - r.height);
+    el.style.setProperty("--mx", x + "px"); el.style.setProperty("--my", y + "px"); el.style.setProperty("--lit", Math.hypot(dx, dy) < 180 ? "1" : "0"); }); };
+  addEventListener("pointermove", e => { px = e.clientX; py = e.clientY; if (!queued) { queued = true; requestAnimationFrame(lightGlass); } }, { passive: true });
+}
+
+// ---------- 소리: 안내 음성(brain.py가 로컬 모델로 녹음해 넣은 조각)과 Web Audio로 합성한 효과음 ----------
+// 브라우저는 사용자가 누르기 전에는 소리를 막는다. 첫 클릭이나 키 입력 때 켜고, 그때 부팅 브리핑을 한 번 들려준다
+const VOICE = (DATA.voice && DATA.voice.keys) || {}, CLIPS = (DATA.voice && DATA.voice.clips) || {};
+const AUD = { ctx: null, on: localStorage.getItem("brain-sound") !== "off", bufs: new Map(), playing: [], gen: 0, booted: false, after: null };
+function audioCtx() {
+  if (!AUD.ctx) {
+    const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
+    const c = AUD.ctx = new C(), master = c.createGain(); master.gain.value = 0.9; master.connect(c.destination);
+    // 목소리 버스: 저음을 걷고 아주 짧은 메아리를 섞어 관제 시스템 같은 공간감을 준다
+    const hp = c.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 110;
+    const dly = c.createDelay(0.5), fb = c.createGain(), wet = c.createGain(); dly.delayTime.value = 0.085; fb.gain.value = 0.2; wet.gain.value = 0.14;
+    hp.connect(master); hp.connect(dly); dly.connect(fb); fb.connect(dly); dly.connect(wet); wet.connect(master);
+    AUD.voiceBus = hp; AUD.fxBus = c.createGain(); AUD.fxBus.gain.value = 0.5; AUD.fxBus.connect(master);
+  }
+  if (AUD.ctx.state === "suspended") AUD.ctx.resume();
+  return AUD.ctx;
+}
+function clip(key) {
+  if (!AUD.bufs.has(key)) {
+    const src = CLIPS[VOICE[key]]; if (!src) return Promise.resolve(null);
+    const bin = Uint8Array.from(atob(src.slice(src.indexOf(",") + 1)), c => c.charCodeAt(0));
+    AUD.bufs.set(key, AUD.ctx.decodeAudioData(bin.buffer).catch(err => { console.error("안내 음성을 풀지 못함", key, err); return null; }));
+  }
+  return AUD.bufs.get(key);
+}
+function hush() { AUD.gen++; AUD.playing.forEach(s => { try { s.stop(); } catch (e) {} }); AUD.playing = []; }
+// 조각을 문장 사이 쉼(0.16초)을 두고 이어 말한다. 새 말이 오면 하던 말은 끊는다
+async function say(keys) {
+  if (!AUD.on || !AUD.ctx) return;
+  hush(); const gen = AUD.gen;
+  const bufs = (await Promise.all(keys.map(clip))).filter(Boolean); if (gen !== AUD.gen || !bufs.length) return;
+  let t = AUD.ctx.currentTime + 0.06;
+  for (const b of bufs) { const s = AUD.ctx.createBufferSource(); s.buffer = b; s.connect(AUD.voiceBus); s.start(t); t += b.duration + 0.16; AUD.playing.push(s); }
+}
+function tone(f0, f1, dur, { type = "sine", vol = 0.08, at = 0 } = {}) {
+  const c = AUD.ctx, t = c.currentTime + at, o = c.createOscillator(), g = c.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + Math.min(0.012, dur / 4)); g.gain.exponentialRampToValueAtTime(1e-4, t + dur);
+  o.connect(g); g.connect(AUD.fxBus); o.start(t); o.stop(t + dur + 0.02);
+}
+function whoosh(dur, f0, f1, vol = 0.12) {
+  const c = AUD.ctx, t = c.currentTime, n = c.createBuffer(1, Math.ceil(c.sampleRate * dur), c.sampleRate), d = n.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const s = c.createBufferSource(), bp = c.createBiquadFilter(), g = c.createGain(); s.buffer = n; bp.type = "bandpass"; bp.Q.value = 1.2;
+  bp.frequency.setValueAtTime(f0, t); bp.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + dur * 0.35); g.gain.exponentialRampToValueAtTime(1e-4, t + dur);
+  s.connect(bp); bp.connect(g); g.connect(AUD.fxBus); s.start(t);
+}
+const SFX = {
+  boot() { tone(55, 55, 2.6, { type: "sawtooth", vol: 0.035 }); tone(82.4, 83, 2.6, { type: "sawtooth", vol: 0.025 }); tone(180, 1400, 1.3, { vol: 0.03, at: 0.2 }); tone(1400, 1400, 0.09, { vol: 0.05, at: 1.5 }); },
+  scan() { tone(1700, 2500, 0.07, { vol: 0.05 }); tone(2300, 3100, 0.06, { vol: 0.045, at: 0.09 }); tone(320, 140, 0.18, { type: "triangle", vol: 0.06, at: 0.02 }); },
+  view() { whoosh(0.7, 280, 2600); },
+  win() { tone(900, 1250, 0.08, { vol: 0.05 }); },
+};
+function sfx(name) { if (AUD.on && AUD.ctx) SFX[name](); }
+function firstGesture() {
+  if (!AUD.on || AUD.booted) return;
+  audioCtx();
+  // 브리핑은 내용이 바뀌었을 때만 첫 누름에 한 번 들려준다. 들은 브리핑은 브라우저가 기억하고, 다시 들으려면 "브리핑" 단추.
+  // 그 누름이 별을 연 것이면 그 별의 보고를 (브리핑이 있으면 그 뒤에) 잇는다
+  setTimeout(() => {
+    if (AUD.booted) return; AUD.booted = true;
+    const fresh = briefUnheard(), after = AUD.after ? [AUD.after] : []; AUD.after = null;
+    if (fresh) { sfx("boot"); markBriefed(); }
+    if (fresh || after.length) say([...(fresh ? ["boot"] : []), ...after]);
+  }, 260);
+}
+const briefBtn = $("brief");
+const briefUnheard = () => !!VOICE.boot && localStorage.getItem("brain-briefed") !== VOICE.boot;
+function markBriefed() { localStorage.setItem("brain-briefed", VOICE.boot); briefBtn.classList.remove("new"); }
+if (VOICE.boot) { briefBtn.hidden = false; briefBtn.classList.toggle("new", briefUnheard()); }
+briefBtn.onclick = () => { if (!AUD.on) { AUD.on = true; localStorage.setItem("brain-sound", "on"); paintSnd(); } audioCtx(); AUD.booted = true; sfx("boot"); say(["boot"]); markBriefed(); };
+addEventListener("pointerdown", firstGesture, true); addEventListener("keydown", firstGesture, true);
+// 별을 열면 스캔음을 내고 주의 신호(brain.py note_signals)를 말한다. 신호가 없으면 짧게 "특이 사항 없습니다". 화면에 있는 숫자는 읽지 않는다
+function scanReport(i) {
+  if (!AUD.ctx) return;
+  const key = VOICE["note:" + NODES[i].id] ? "note:" + NODES[i].id : "note:none";  // 신호가 없으면 "특이 사항 없습니다"
+  sfx("scan");
+  if (AUD.booted) say([key]); else AUD.after = key;
+}
+const sndBtn = $("snd");
+// 상태는 스위치로 보여 준다(켜짐: 손잡이 오른쪽, 채운 색, 스피커 음파 / 꺼짐: 손잡이 왼쪽, 스피커에 사선). 글자는 늘 "소리"
+const paintSnd = () => { sndBtn.setAttribute("aria-checked", String(AUD.on)); sndBtn.title = AUD.on ? "소리 켜져 있음. 누르면 끕니다" : "소리 꺼져 있음. 누르면 켭니다"; };
+sndBtn.onclick = () => { AUD.on = !AUD.on; localStorage.setItem("brain-sound", AUD.on ? "on" : "off"); paintSnd(); if (AUD.on) { audioCtx(); sfx("win"); } else hush(); };
+paintSnd();
 
 // ---------- 그리기 ----------
 function resize() {
@@ -1307,23 +1609,43 @@ function resize() {
   drawW = Math.max(2, Math.round(W * PR)); drawH = Math.max(2, Math.round(H * PR));
   RT.scene.setSize(drawW, drawH); RT.vol.setSize(Math.max(2, Math.round(drawW * TIERS[tier].vol)), Math.max(2, Math.round(drawH * TIERS[tier].vol)));
   const hw = Math.max(2, drawW >> 1), hh = Math.max(2, drawH >> 1);
-  RT.bright.setSize(hw, hh); RT.a.setSize(hw >> 1, hh >> 1); RT.b.setSize(hw >> 1, hh >> 1); RT.c.setSize(hw >> 2, hh >> 2); RT.d.setSize(hw >> 2, hh >> 2);
+  RT.bright.setSize(hw, hh); RT.a.setSize(hw >> 1, hh >> 1); RT.b.setSize(hw >> 1, hh >> 1); RT.c.setSize(hw >> 2, hh >> 2); RT.rays.setSize(hw >> 1, hh >> 1); volDirty = true; RT.d.setSize(hw >> 2, hh >> 2);
   camera.aspect = W / H; applyOffset();
+  const hp = Math.min(devicePixelRatio, 2); hudEl.width = Math.round(W * hp); hudEl.height = Math.round(H * hp); hctx.setTransform(hp, 0, 0, hp, 0, 0); hudClear = false;
   wcache.clear(); measureChrome(); labelsDirty = true;
 }
-addEventListener("resize", () => { const atHome = selected < 0 && !fly; resize(); if (atHome) { HOME.target.set(...CUR().centroid); HOME.radius = homeFit(); cam.radius = HOME.radius; } });
+addEventListener("resize", () => { wake(); const atHome = selected < 0 && !fly; resize(); if (atHome) { HOME.target.set(...CUR().centroid); HOME.radius = homeFit(); cam.radius = HOME.radius; } });
 let ambT = 0, adFlip = false, adaptRate = 1, adaptRateDown = 1, lastAdapt = null;
+const FX = { vol: true, rays: true, grid: true, cache: true, bg: true };
+// 성운 캐시: 레이마칭이 프레임 시간의 약 80%다(2026-12-20 실측 9.1ms 중 7.3ms). 입력(카메라, 보기, 선택, 기간)이 그대로면
+// 지난 결과를 다시 쓴다. 성운의 느린 흐름(volT)은 다시 그릴 때만 흐르게 해서, 오래 쉬었다 다시 그려도 튀지 않는다.
+// 손을 뗀 뒤의 느린 표류 중에는 3프레임에 한 번만 다시 그린다(프레임당 0.0002rad라 어긋남이 보이지 않는다)
+let volDirty = true, volT = 0, volAmb = 0, volAge = 0;
+const volSig = new Float64Array(41), volNow = new Float64Array(41);
+function volChanged() {
+  const e = camera.matrixWorld.elements, q = camera.projectionMatrix.elements, mv = M.vol.uniforms; let k = 0;
+  for (let i = 0; i < 16; i++) volNow[k++] = e[i]; for (let i = 0; i < 16; i++) volNow[k++] = q[i];
+  volNow[k++] = morph; volNow[k++] = winCur.x; volNow[k++] = winCur.y; volNow[k++] = winCur.z; volNow[k++] = winCur.w; volNow[k++] = selI; volNow[k++] = gain; volNow[k++] = near;
+  volNow[k++] = selected >= 0 ? mv.uSel.value.x + mv.uSel.value.y * 7 + mv.uSel.value.z * 13 : 0;
+  let ch = volDirty; for (let i = 0; i < k && !ch; i++) if (Math.abs(volNow[i] - volSig[i]) > 1e-6) ch = true;
+  return ch;
+}
 function render() {
   const pxs = focalPx();
-  M.sky.uniforms.uInvP.value.copy(camera.projectionMatrixInverse); M.sky.uniforms.uCamW.value.copy(camera.matrixWorld);
+  M.sky.uniforms.uSkyAmt.value = BG.tex && FX.bg ? 0.35 : 1; M.sky.uniforms.uInvP.value.copy(camera.projectionMatrixInverse); M.sky.uniforms.uCamW.value.copy(camera.matrixWorld);
   const mv = M.vol.uniforms; mv.uInvP.value.copy(camera.projectionMatrixInverse); mv.uCamW.value.copy(camera.matrixWorld); mv.uCam.value.copy(camera.position);
-  mv.uTime.value = ambT; mv.uWin.value.copy(winCur); mv.uGain.value = gain; mv.uNear.value = near;
+  mv.uWin.value.copy(winCur); mv.uGain.value = gain; mv.uNear.value = near;
   const one = morph >= 0.999 ? FIELD.topic : morph <= 0.001 ? FIELD.type : null;
   if (one) { mv.uA0.value = one.A; mv.uW0.value = one.W; mv.uA1.value = one.A; mv.uW1.value = one.W; mv.uMorph.value = 0; }
   else { mv.uA0.value = FIELD.type.A; mv.uW0.value = FIELD.type.W; mv.uA1.value = FIELD.topic.A; mv.uW1.value = FIELD.topic.W; mv.uMorph.value = morph; }
   if (selected >= 0) { posOf(selected, tmp3); mv.uSel.value.set(tmp3[0], tmp3[1], tmp3[2]); }
   mv.uSelCol.value.copy(selCol); mv.uSelI.value = selI;
-  pass(M.vol, RT.vol);
+  volAge++;
+  const drifting = driftK > 0 && !fly && !dragging && !morphAnim && !visAnimating;
+  if (FX.vol && (!FX.cache || volChanged() && (!drifting || volAge >= 3))) {
+    volT += Math.min(ambT - volAmb, 1 / 20); volAmb = ambT; mv.uTime.value = volT;
+    pass(M.vol, RT.vol); volSig.set(volNow); volDirty = false; volAge = 0; volPasses++;
+  }
   renderer.setRenderTarget(RT.scene); renderer.setClearColor(0x000000, 1); renderer.clear(true, false, false);
   pass(M.sky, RT.scene);
   bgMat.uniforms.uPr.value = PR; bgMat.uniforms.uTime.value = ambT;
@@ -1332,7 +1654,7 @@ function render() {
   const su = starMat.uniforms; su.uVol.value = RT.vol.texture; su.uPx.value = pxs; su.uTime.value = ambT; su.uMorph.value = morph;
   lineMat.uniforms.uMorph.value = morph;
   const fu = flowMat.uniforms; fu.uTime.value = ambT; fu.uPx.value = pxs; fu.uMorph.value = morph; fu.uView.value.set(drawW, drawH);
-  dustMat.uniforms.uCam.value.copy(camera.position); dustMat.uniforms.uPx.value = pxs;
+  dustMat.uniforms.uCam.value.copy(camera.position); dustMat.uniforms.uPx.value = pxs; gridMat.uniforms.uTime.value = ambT; gridMat.uniforms.uA.value = (FX.grid ? 0.16 : 0) * sstep(0.35, 0.85, cam.radius / HOME.radius) * (selected >= 0 ? 0.3 : 1);
   renderer.setRenderTarget(RT.scene); renderer.render(scene, camera);
   M.bright.uniforms.uTex.value = RT.scene.texture; M.bright.uniforms.uTexel.value.set(1 / drawW, 1 / drawH); pass(M.bright, RT.bright);
   const bl = M.blur.uniforms;
@@ -1346,6 +1668,11 @@ function render() {
   lastAdapt = adNext;
   const fn = M.final.uniforms; fn.uAdapt.value = adNext.texture; fn.uScene.value = RT.scene.texture; fn.uB1.value = RT.b.texture; fn.uB2.value = RT.d.texture;
   fn.uTime.value = ambT; fn.uAspect.value = W / H; fn.uRes.value.set(drawW, drawH); fn.uGrain.value = RM ? 0.02 : 0.03;
+  if (BG.tex) { fn.uBg.value = BG.tex; fn.uBgAspect.value = BG.aspect; fn.uVolT.value = RT.vol.texture; fn.uBgAmt.value = FX.bg ? BG.amt : 0;
+    // 먼 배경 판: 카메라를 한 바퀴 돌려도 사진은 1/5만 밀린다. 확대하면 아주 조금 커진다
+    fn.uBgOff.value.set(-cam.theta * 0.032, (cam.phi - HOME_PHI()) * 0.06); fn.uBgScale.value = 0.82 * Math.pow(Math.max(0.05, cam.radius / Math.max(1, HOME.radius)), 0.07); }
+  const ry = FX.rays ? rays : 0; fn.uRays.value = ry; fn.uRayTex.value = RT.rays.texture;
+  if (ry > 0.002) { const ru = M.rays.uniforms; ru.uB1.value = RT.b.texture; ru.uB2.value = RT.d.texture; ru.uLight.value.copy(rayLight); ru.uRes.value.set(RT.rays.width, RT.rays.height); pass(M.rays, RT.rays); }
   pass(M.final, null);
 }
 let last = performance.now(), ema = 16.7, slow = 0, frames = 0;
@@ -1359,12 +1686,25 @@ function step(now, dt) {
   selI += (selIT - selI) * kg; gain += ((selected >= 0 ? 0.4 : match ? 0.7 : 1) - gain) * kg; near += ((selected >= 0 ? 16 : 7) - near) * kg;
   animVis(dt);
   stepCamera(now, dt);
+  stepRays(dt);
+  if (BG.tex) BG.amt += ((selected >= 0 ? 0.2 : match ? 0.3 : 0.5) - BG.amt) * (RM ? 1 : 1 - Math.exp(-dt * 2));
 }
+// 빛줄기 광원: 가장 큰 성운(없으면 전체 중심). 화면 밖이나 카메라 뒤로 가면 줄기를 거둔다
+const rayLight = new THREE.Vector2(0.5, 0.5); let rays = 0;
+function stepRays(dt) {
+  const Lv = CUR(), c = Lv.core >= 0 ? Lv.center[Lv.core] : Lv.centroid, s = project(c[0], c[1], c[2]);
+  let want = 0;
+  if (s) { rayLight.set(s.x / W, 1 - s.y / H); const edge = Math.max(Math.abs(rayLight.x - 0.5), Math.abs(rayLight.y - 0.5)); want = selected >= 0 ? 0 : (1 - sstep(0.45, 0.8, edge)) * sstep(0.4, 0.8, cam.radius / HOME.radius); }
+  rays += (want - rays) * (RM ? 1 : 1 - Math.exp(-dt * 3));
+}
+// 120Hz 화면에서는 rAF도 초당 120번 온다. 손을 뗀 표류 중에는 60fps로 충분하니 한 번 걸러 그린다
 function loop(now) {
+  if (driftK > 0 && !fly && !dragging && !morphAnim && !visAnimating && !pulses.length && hoverI < 0 && now - last < 1000 / 60 - 3) { requestAnimationFrame(loop); return; }
   const dt = Math.min((now - last) / 1000, 0.1); last = now; frames++;
-  step(now, dt); render(); updateLabels();
+  step(now, dt); render(); updateLabels(); drawHud(now);
   ema = ema * 0.95 + dt * 1000 * 0.05;
   if (ema > 18.5 && frames > 120) { if (++slow > 90 && tier < TIERS.length - 1) { tier++; slow = 0; resize(); } } else slow = 0;
+  if (canSleep(now)) { sleeping = true; return; }
   requestAnimationFrame(loop);
 }
 
@@ -1374,14 +1714,16 @@ window.__cosmos = {
   state: () => ({ view: viewName, morph: +morph.toFixed(3), selected: selected >= 0 ? NODES[selected].title : null, panel: $("panel").classList.contains("open"),
     timeDays, match: match ? match.size : null, flying: !!fly, driftK: +driftK.toFixed(3), dragging, tier, pr: PR, vol: RT.vol.width + "x" + RT.vol.height, draw: drawW + "x" + drawH,
     cam: { theta: cam.theta, phi: cam.phi, radius: cam.radius, target: cam.target.toArray() }, labels: shownLabels.map(l => { const e = LBL.get(l.key).el, r = e.getBoundingClientRect(); return { ...l, text: e.textContent, x1: l.x0 + r.width, y1: l.y0 + r.height }; }), idleMs: Math.round(performance.now() - lastInput), litLinks: linkVisT.filter(v => v > 1).length,
-    dimStars: starVisT.filter(v => v < 0.5).length, gain: +gain.toFixed(2) }),
-  screenOf, visOf: i => starVisT[i], pick: (x, y, t) => pick(x, y, t), open: id => open(id), openIndex: i => open(NODES[i].id), home: () => retreat(), setView, setWindow, idle(ms) { lastInput = performance.now() - ms; },
+    dimStars: starVisT.filter(v => v < 0.5).length, gain: +gain.toFixed(2), sleeping, volPasses, frames,
+    audio: { on: AUD.on, ctx: AUD.ctx ? AUD.ctx.state : null, booted: AUD.booted, playing: AUD.playing.length, clips: Object.keys(CLIPS).length, keys: Object.keys(VOICE).length } }),
+  screenOf, visOf: i => starVisT[i], pick: (x, y, t) => pick(x, y, t), open: id => open(id), openIndex: i => open(NODES[i].id), home: () => retreat(), setView, setWindow, idle(ms) { lastInput = performance.now() - ms; lastWake = performance.now() - ms; },
   clusterInfo: () => { const Lv = CUR(); return Lv.main.map(c => ({ name: Lv.groups[c].name, count: Lv.groups[c].count, r: Lv.r[c] })); },
   scattered: () => { const Lv = CUR(); const g = Lv.groups.find(x => x.scattered); return g ? g.count : 0; },
   // 프레임 하나를 그리고 픽셀 하나를 읽어 GPU 완료까지 기다린 시간(ms)의 평균
   gpu(n = 60) { const gl = renderer.getContext(), px = new Uint8Array(4); render(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
     const t0 = performance.now(); for (let k = 0; k < n; k++) { ambT += 1 / 60; render(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } return (performance.now() - t0) / n; },
   setTier(t) { tier = t; resize(); },
+  fx(o) { Object.assign(FX, o); return FX; }, setRays(v) { rays = v; },
   setQ(pr, vol) { TIERS.push({ pr, vol }); tier = TIERS.length - 1; resize(); },
   adapt() { const a = new Float32Array(4); renderer.readRenderTargetPixels(lastAdapt, 0, 0, 1, 1, a); return Math.exp(a[0]); },
   key: v => { M.final.uniforms.uKey.value = v; },
@@ -1395,7 +1737,7 @@ if (sel0 && index.has(sel0)) { cam.radius = HOME.radius; placeCamera(); open(sel
 else if (RM) { cam.radius = HOME.radius; }
 else {
   // 첫 화면: 멀리서 5초에 걸쳐 다가온다. 손을 대면 그 자리에서 멈춘다
-  cam.radius = HOME.radius * 1.7; cam.theta -= 0.55; cam.phi = HOME_PHI() - 0.22;
+  cam.radius = HOME.radius * 1.7; cam.theta -= 0.55; cam.phi = HOME_PHI() - 0.22; introT = performance.now(); countUp(2200);
   flyTo(HOME.target, HOME.radius, { ms: 5200, ease: "out", bump: 0, theta: cam.theta + 0.55, phi: HOME_PHI() });
 }
 placeCamera(); refresh();
