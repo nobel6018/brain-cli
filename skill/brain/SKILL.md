@@ -139,7 +139,7 @@ CLI: `uv run --quiet --script "$(realpath ~/.claude/skills/brain)/../../brain.py
 
 ## visualize
 
-`brain visualize` (`--vault <이름>`으로 하나만). 노트가 별, 링크가 빛의 줄기, 주제가 성운인 3D 화면이 열린다. 별을 누르면 본문과 백링크가 열린다. 특정 노트에서 열려면 `#select=<id>`, 타입별로 묶으려면 `#view=type`을 주소에 붙인다.
+`brain visualize` (`--vault <이름>`으로 하나만). 노트가 별, 링크가 빛의 줄기, 주제가 성운인 3D 화면이 열린다. 별을 누르면 본문과 백링크가 열린다. 특정 노트에서 열려면 `#select=<id>`, 타입별로 묶으려면 `#view=type`을 주소에 붙인다. 안내 음성은 로컬 모델로 녹음한다. 처음에는 모델(약 4.5GB)을 받느라 오래 걸리고, 그 뒤에도 브리핑이 바뀌면 1~2분 걸린다. 빨리 열어야 하면 `--no-voice`.
 
 ## 노트 형식
 

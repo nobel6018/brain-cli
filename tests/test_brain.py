@@ -257,17 +257,52 @@ def test_visualize_builds_one_offline_file_from_the_vendor_cache(team, monkeypat
         pytest.skip("vendor 캐시가 없음. brain visualize 를 한 번 돌려 받아 둔다")
     cache = team.root / "cache-A" / "brain" / "vendor"
     cache.mkdir(parents=True)
-    for n in VENDOR:
-        shutil.copy(HOST_VENDOR / n, cache / n)
+    for n in VENDOR + ["carina-eso1208a.jpg"]:  # 배경 사진은 없어도 된다(없으면 배경 없이 그린다)
+        if (HOST_VENDOR / n).exists():
+            shutil.copy(HOST_VENDOR / n, cache / n)
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")  # 캐시를 두고 받으러 가면 실패한다
     out = team.root / "graph.html"
-    r = team.brain("A", "visualize", "--no-open", "--out", str(out))
+    r = team.brain("A", "visualize", "--no-open", "--no-voice", "--out", str(out))  # 음성은 모델(약 385MB)이 있어야 해서 뺀다
     assert r.returncode == 0, r.stdout + r.stderr
     html = out.read_text(encoding="utf-8")
-    assert not any(slot in html for slot in ("/*FONT*/", "/*VENDOR*/", "/*DATA*/null"))
+    assert not any(slot in html for slot in ("/*FONT*/", "/*BG*/", "/*VENDOR*/", "/*DATA*/null"))
     assert "캐시 전략" in html and "concepts/redis.md" in html
     assert "WebGLRenderer" in html and "DOMPurify" in html and "base64,d09GMg" in html  # three.js, 글꼴(woff2)
     assert "<script src" not in html
+
+
+def load_brain():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("brain_mod", CLI)
+    b = importlib.util.module_from_spec(spec); sys.modules["brain_mod"] = b; spec.loader.exec_module(b)
+    return b
+
+
+def test_voice_reads_counts_the_way_people_say_them():
+    b = load_brain()
+    assert [b.ko_num(n) for n in (0, 10, 11, 111, 818, 1675, 10000, 12345)] == ["영", "십", "십일", "백십일", "팔백십팔", "천육백칠십오", "만", "만이천삼백사십오"]
+    assert [b.ko_count(n) for n in (1, 3, 11, 20, 25, 99, 187)] == ["한", "세", "열한", "스무", "스물다섯", "아흔아홉", "백팔십칠"]
+
+
+def test_signals_flag_only_what_the_screen_does_not_show():
+    b = load_brain()
+    node = lambda i, t, last, **kw: {"id": i, "title": i, "type": t, "last": last, **kw}
+    nodes = [node("old", "Decision", 10), node("cited", "Concept", 40), node("hub", "Project", 100), node("log", "Journal", 10),
+             node("fight", "Concept", 90, conflict=True), node("was", "Decision", 50), node("now", "Decision", 60)]
+    links = [{"source": "old", "target": "cited"}, {"source": "old", "target": "hub"}, {"source": "log", "target": "cited"},
+             {"source": "was", "target": "now", "kind": "supersede"}]
+    links += [{"source": f"x{k}", "target": "hub"} for k in range(25)]  # 허브: 연결이 많아 늘 바뀐다
+    nodes += [node(f"x{k}", "Concept", 100) for k in range(25)]
+    g = {"nodes": nodes, "links": links, "today": 100}
+    b.note_signals(g)
+    by = {n["id"]: n for n in nodes}
+    assert by["old"]["signal_ref"] == "cited" and "30일 뒤" in by["old"]["signal"], "허브가 아니라 가리킨 노트를 근거로 든다"
+    assert by["log"]["signal"] == "", "일지는 지난 일의 기록이라 어긋나지 않는다"
+    assert "충돌" in by["fight"]["signal"] and by["was"]["signal_ref"] == "now"
+    lines = b.voice_lines(g, pending_count=3, hour=20)
+    assert "삼십일 뒤" in lines["note:old"], "소리는 숫자를 한글 수로 읽는다"
+    assert lines["boot"].startswith("좋은 저녁입니다.") and "후보 세 건" in lines["boot"] and "충돌 한 건" in lines["boot"]
+    assert set(lines) == {"boot", "note:none"} | {"note:" + n["id"] for n in nodes if n["signal"]}, "신호가 없는 노트는 짧은 한 문장을 같이 쓴다"
 
 
 def test_conflict_notice_waits_until_the_push_succeeds(team):
